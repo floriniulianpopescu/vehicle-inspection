@@ -83,6 +83,7 @@ pub fn run() {
             commands::sms_pending,
             commands::sms_custom_messages,
             commands::sms_delete_failed,
+            commands::sms_delete_failed_listed,
             commands::sms_send_one,
             commands::sms_save_custom_message,
             commands::sms_delete_custom_message,

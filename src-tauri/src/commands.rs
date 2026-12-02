@@ -208,6 +208,12 @@ pub async fn whatsapp_log_out(app: AppHandle) -> Result<(), AppError> {
     whatsapp::log_out(&app)
 }
 
+/// Deletes the failed attempts of listed messages, by their keys, so they can be sent again.
+#[tauri::command]
+pub fn sms_delete_failed_listed(app: AppHandle, keys: Vec<String>) -> Result<usize, AppError> {
+    sms::delete_failed_listed(&app, &keys)
+}
+
 /// Deletes failed messages: these ids, or with none every failed one the filter shows.
 #[tauri::command]
 pub fn sms_delete_failed(db: Db<'_>, ids: Vec<i64>, filter: sms::HistoryFilter) -> Result<usize, AppError> {

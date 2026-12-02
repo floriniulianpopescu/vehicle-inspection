@@ -251,6 +251,14 @@ pub fn pending_messages(app: &AppHandle) -> Result<Vec<PendingMessage>> {
     app.state::<Database>().with(|conn| pending::pending(conn, days))
 }
 
+/// Deletes the failed attempts of these listed messages (by their keys), so they show as not
+/// sent again. Returns how many attempts went.
+pub fn delete_failed_listed(app: &AppHandle, keys: &[String]) -> Result<usize> {
+    let listed = pending_messages(app)?;
+    let chosen: Vec<&PendingMessage> = listed.iter().filter(|message| keys.contains(&message.key)).collect();
+    app.state::<Database>().with(|conn| pending::delete_failed_listed(conn, &chosen))
+}
+
 pub fn progress(app: &AppHandle) -> Result<SendProgress> {
     Ok(app.state::<SmsService>().progress.lock().map_err(lock_error)?.clone())
 }

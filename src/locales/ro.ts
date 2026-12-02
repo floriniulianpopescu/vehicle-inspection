@@ -383,6 +383,7 @@ export const ro = {
     openCar: "Apasă pentru detaliile mașinii",
     deleteFailed: "Șterge mesajul eșuat",
     deleteFailedAll: "Șterge toate cele {count} eșuate afișate",
+    deleteFailedListedConfirm: "Se șterg încercările eșuate ale mesajelor afișate. Mesajele apar din nou ca „Netrimis” și se pot trimite iar. Mesajele trimise rămân.",
     deleteFailedConfirm: "Se șterg doar mesajele eșuate care corespund căutării și datelor alese. Mesajele trimise rămân. Mesajele șterse apar din nou ca „Netrimis” în listele de trimis.",
     failedDeleted: "{count} mesaj(e) eșuat(e) șters(e).",
     customEdit: "Editează mesajul",

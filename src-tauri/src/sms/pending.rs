@@ -590,6 +590,21 @@ fn search_terms(search: &str) -> (Option<&str>, Option<String>, Option<String>) 
 
 /// Deletes failed messages: the ones with these ids, or with none given every failed one the
 /// filter shows. Sent messages are never deleted. Returns how many went.
+/// Deletes the failed attempts behind these listed messages (same client, car, type, channel and
+/// custom message), so they show as not sent again. Sent attempts stay. Returns how many went.
+pub fn delete_failed_listed(conn: &Connection, messages: &[&PendingMessage]) -> Result<usize> {
+    let mut deleted = 0;
+    for message in messages {
+        deleted += conn.execute(
+            "DELETE FROM messages
+             WHERE Status = 'failed' AND ClientID = ?1 AND CarID IS ?2 AND Type = ?3 AND Channel = ?4
+               AND CustomID IS ?5",
+            params![message.client_id, message.car_id, message.kind, message.channel, message.custom_id],
+        )?;
+    }
+    Ok(deleted)
+}
+
 pub fn delete_failed(conn: &Connection, ids: &[i64], filter: &HistoryFilter) -> Result<usize> {
     if !ids.is_empty() {
         let mut deleted = 0;
@@ -1273,6 +1288,27 @@ mod tests {
         assert_eq!(one_message(&conn, request("thanks", "fax", "x")).map(|_| ()), required);
         let missing = OneMessage { car_id: 999, ..request("thanks", CHANNEL_SMS, "x") };
         assert_eq!(one_message(&conn, missing).map(|_| ()), Err(AppError::code("not_found")));
+    }
+
+    #[test]
+    fn a_failed_listed_message_can_be_deleted_to_send_it_again() {
+        let conn = test_connection();
+        let car = add_car(&conn, "B1AAA", Some("2029-07-15"));
+        let client = add_client(&conn, "0722000001", Some(car));
+        log_by(&conn, client, Some(car), "inspection", "2030-06-10T10:00:00", "failed", CHANNEL_WHATSAPP);
+        log_by(&conn, client, Some(car), "inspection", "2030-06-11T10:00:00", "failed", CHANNEL_WHATSAPP);
+        log(&conn, client, Some(car), "inspection", "2030-06-12T10:00:00", "failed");
+        let whatsapp = |conn: &Connection| {
+            pending_at(conn, TODAY, DAYS).unwrap().into_iter().find(|m| m.channel == CHANNEL_WHATSAPP).unwrap()
+        };
+        let listed = whatsapp(&conn);
+        assert_eq!(listed.status, "failed");
+
+        assert_eq!(delete_failed_listed(&conn, &[&listed]).unwrap(), 2);
+        assert_eq!(whatsapp(&conn).status, "unsent");
+        // The failed SMS is the other channel's and stays.
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1);
     }
 
     #[test]

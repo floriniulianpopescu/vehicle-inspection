@@ -383,6 +383,7 @@ export const en: Messages = {
     openCar: "Click for the car's details",
     deleteFailed: "Delete the failed message",
     deleteFailedAll: "Delete all {count} failed shown",
+    deleteFailedListedConfirm: "The failed attempts of the messages shown are deleted. The messages show as \"Not sent\" again and can be sent again. Sent messages stay.",
     deleteFailedConfirm: "Only the failed messages matching the search and dates are deleted. Sent messages stay. Deleted ones show again as \"Not sent\" in the lists to send.",
     failedDeleted: "{count} failed message(s) deleted.",
     customEdit: "Edit the message",

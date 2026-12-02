@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ImageIcon, SendIcon, SquareIcon } from "lucide-react";
+import { ImageIcon, SendIcon, SquareIcon, Trash2Icon } from "lucide-react";
+import { toast } from "sonner";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { DaysInput } from "@/components/days-input";
 import { useCarInfo } from "@/components/data/car-info";
 import { FREQUENCIES } from "@/components/data/car-dialog";
@@ -154,6 +163,19 @@ export function PendingTab({
   const { all, reload, progress, configured, days, setDays } = shared;
   // Clicking a row shows the car, as in Data; a change there reloads the messages.
   const carInfo = useCarInfo(reload);
+  const [confirmFailed, setConfirmFailed] = useState(false);
+
+  /** Deletes the failed attempts of these rows, so they show as not sent and can go again. */
+  async function removeFailed(keys: string[]) {
+    try {
+      const deleted = await api.smsDeleteFailedListed(keys);
+      toast.success(fill(text.failedDeleted, { count: deleted }));
+      setConfirmFailed(false);
+      reload();
+    } catch (failure) {
+      toast.error(errorMessage(t, failure));
+    }
+  }
   // Only the reminder lists are long enough to need a search and a period.
   const filters = useMessageFilters(t.data.nextRevision);
   const inGroup = (item: PendingMessage) =>
@@ -438,6 +460,12 @@ export function PendingTab({
             </Button>
           ))}
         </div>
+        {statusFilter === "failed" && visible.length > 0 && !sending && (
+          <Button variant="outline" size="sm" className="ml-auto" onClick={() => setConfirmFailed(true)}>
+            <Trash2Icon />
+            {fill(text.deleteFailedAll, { count: visible.length })}
+          </Button>
+        )}
       </div>
 
       <Table>
@@ -459,10 +487,11 @@ export function PendingTab({
             <TableHead>{isReminder ? t.data.nextRevision : text.inspectedOnShort}</TableHead>
             {isReminder && <TableHead>{t.data.frequency}</TableHead>}
             <TableHead>{text.message}</TableHead>
+            <TableHead className="w-10" />
           </TableRow>
         </TableHeader>
         <TableBody>
-          {visible.length === 0 && <EmptyRow columns={isReminder ? 8 : 7} />}
+          {visible.length === 0 && <EmptyRow columns={isReminder ? 9 : 8} />}
           {shown.map((item) => (
             <TableRow
               key={item.key}
@@ -530,12 +559,44 @@ export function PendingTab({
                   <span className="line-clamp-2">{item.text}</span>
                 </span>
               </TableCell>
+              <TableCell onClick={(event) => event.stopPropagation()}>
+                {item.status === "failed" && !sending && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={text.deleteFailed}
+                    aria-label={`${text.deleteFailed} ${formatPhone(item.phone)}`}
+                    onClick={() => void removeFailed([item.key])}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                )}
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
       <ShowMore hidden={hidden} onMore={more} />
       {carInfo.windows}
+      {confirmFailed && (
+        <Dialog open onOpenChange={() => setConfirmFailed(false)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{fill(text.deleteFailedAll, { count: visible.length })}</DialogTitle>
+              <DialogDescription>{text.deleteFailedListedConfirm}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirmFailed(false)}>
+                {t.data.cancel}
+              </Button>
+              <Button variant="destructive" onClick={() => void removeFailed(visible.map((item) => item.key))}>
+                <Trash2Icon />
+                {t.data.delete}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

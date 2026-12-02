@@ -333,6 +333,8 @@ export const api = {
     channel: "whatsapp" | "sms";
     text: string;
   }) => invoke<void>("sms_send_one", { message }),
+  /** Deletes the failed attempts of listed messages (by key), so they can be sent again. */
+  smsDeleteFailedListed: (keys: string[]) => invoke<number>("sms_delete_failed_listed", { keys }),
   smsDeleteFailed: (ids: number[], filter: HistoryFilter) =>
     invoke<number>("sms_delete_failed", { ids, filter }),
   smsHistory: (page: number, filter: HistoryFilter) =>
