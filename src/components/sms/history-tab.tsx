@@ -139,7 +139,8 @@ export function HistoryTab({
           {list.rows.map((message) => (
             <TableRow
               key={message.messageId}
-              className={message.carId != null ? "cursor-pointer" : undefined}
+              // Compact rows: little padding, the message cut to two lines.
+              className={`[&>td]:py-1 ${message.carId != null ? "cursor-pointer" : ""}`}
               title={message.carId != null ? text.openCar : undefined}
               onClick={() => void carInfo.open(message.carId)}
             >
@@ -150,21 +151,29 @@ export function HistoryTab({
                 </Badge>
               </TableCell>
               <TableCell className="whitespace-nowrap">{formatPhone(message.phone)}</TableCell>
-              <TableCell className="font-medium text-blue-700 dark:text-blue-300">{message.plate ?? "-"}</TableCell>
+              {/* Blue: the car came for its ITP after this reminder was sent. */}
+              <TableCell className={`font-medium ${message.cameOn ? "text-blue-700 dark:text-blue-300" : ""}`}>
+                {message.plate ?? "-"}
+              </TableCell>
               <TableCell>{message.carName || "-"}</TableCell>
               <TableCell>
-                <span className="flex flex-col items-start gap-0.5">
+                <span className="flex flex-col items-start text-[11px] leading-tight">
                   <Badge variant={message.status === "sent" ? "outline" : "destructive"}>
                     {text.statuses[message.status]}
                   </Badge>
                   {message.cameOn && (
-                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="font-medium text-emerald-700 dark:text-emerald-300">
                       {fill(text.cameOn, { date: displayDate(message.cameOn) })}
                     </span>
                   )}
                 </span>
               </TableCell>
-              <TableCell className="whitespace-normal">{message.text}</TableCell>
+              <TableCell className="min-w-64 whitespace-normal">
+                {/* At most two lines; hovering shows all of it. */}
+                <span className="line-clamp-2" title={message.text}>
+                  {message.text}
+                </span>
+              </TableCell>
               <TableCell onClick={(event) => event.stopPropagation()}>
                 {message.status === "failed" && (
                   <Button

@@ -466,7 +466,8 @@ export function PendingTab({
           {shown.map((item) => (
             <TableRow
               key={item.key}
-              className={item.carId != null ? "cursor-pointer" : undefined}
+              // Compact rows: little padding, the message cut to two lines.
+              className={`[&>td]:py-1 ${item.carId != null ? "cursor-pointer" : ""}`}
               title={item.carId != null ? text.openCar : undefined}
               onClick={() => void carInfo.open(item.carId)}
             >
@@ -480,30 +481,39 @@ export function PendingTab({
                 />
               </TableCell>
               <TableCell>
-                <span className="flex flex-col items-start gap-0.5">
+                <span className="flex flex-col items-start text-[11px] leading-tight">
                   <Badge variant="outline" className={STATUS_STYLE[item.status]}>
                     {text.statuses[item.status]}
                   </Badge>
                   {item.lastAttempt && (
-                    <span className="text-xs text-muted-foreground">{displayDateTime(item.lastAttempt)}</span>
+                    <span className="text-muted-foreground">{displayDateTime(item.lastAttempt)}</span>
                   )}
                   {item.otherStatus && item.otherStatus !== "unsent" && (
                     <span
-                      className={`text-xs ${item.otherStatus === "sent" ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}
+                      className={`${item.otherStatus === "sent" ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}
                       title={item.otherAttempt ? displayDateTime(item.otherAttempt) : undefined}
                     >
                       {text.channels[item.channel === "sms" ? "whatsapp" : "sms"]}: {text.statuses[item.otherStatus]}
                     </span>
                   )}
                   {item.cameOn && (item.status === "sent" || item.otherStatus === "sent") && (
-                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="font-medium text-emerald-700 dark:text-emerald-300">
                       {fill(text.cameOn, { date: displayDate(item.cameOn) })}
                     </span>
                   )}
                 </span>
               </TableCell>
               <TableCell className="whitespace-nowrap">{formatPhone(item.phone)}</TableCell>
-              <TableCell className="font-medium text-blue-700 dark:text-blue-300">{item.plate ?? "-"}</TableCell>
+              {/* Blue: the car came for its ITP after the reminder was sent. */}
+              <TableCell
+                className={`font-medium ${
+                  item.cameOn && (item.status === "sent" || item.otherStatus === "sent")
+                    ? "text-blue-700 dark:text-blue-300"
+                    : ""
+                }`}
+              >
+                {item.plate ?? "-"}
+              </TableCell>
               <TableCell>{item.carName || "-"}</TableCell>
               <TableCell>{displayDate(item.dueDate)}</TableCell>
               {isReminder && (
@@ -511,12 +521,13 @@ export function PendingTab({
                   {item.frequency ? t.data.months[item.frequency] : "-"}
                 </TableCell>
               )}
-              <TableCell className="whitespace-normal">
-                <span className="flex items-start gap-1.5">
+              <TableCell className="min-w-64 whitespace-normal">
+                {/* At most two lines; hovering shows all of it. */}
+                <span className="flex items-start gap-1.5" title={item.text}>
                   {item.hasImage && (
                     <ImageIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-label={text.withImage} />
                   )}
-                  {item.text}
+                  <span className="line-clamp-2">{item.text}</span>
                 </span>
               </TableCell>
             </TableRow>
