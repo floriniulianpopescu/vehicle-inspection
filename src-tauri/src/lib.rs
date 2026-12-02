@@ -3,6 +3,7 @@ mod commands;
 mod dashboard;
 mod data;
 mod db;
+mod folders;
 mod reports;
 mod sms;
 mod whatsapp;
@@ -66,6 +67,10 @@ pub fn run() {
             commands::preview_delete_client,
             commands::preview_delete_car,
             commands::car_history,
+            commands::car_folder_root,
+            commands::car_folder_choose,
+            commands::car_folder_clear,
+            commands::open_car_folder,
             commands::delete_client,
             commands::delete_car,
             commands::report,
@@ -77,6 +82,8 @@ pub fn run() {
             commands::sms_interval_seconds,
             commands::sms_pending,
             commands::sms_custom_messages,
+            commands::sms_delete_failed,
+            commands::sms_send_one,
             commands::sms_save_custom_message,
             commands::sms_delete_custom_message,
             commands::sms_save_custom_image,

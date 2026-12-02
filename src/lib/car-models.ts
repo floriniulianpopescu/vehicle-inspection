@@ -104,13 +104,17 @@ export function suggestManufacturers(text: string, limit = 8): string[] {
 export function suggestModels(text: string, manufacturer: string, limit = 8): ModelSuggestion[] {
   const key = simplify(text);
   if (!key) return [];
+  const among = (names: readonly string[]) => {
+    const all = names.flatMap((name) => CAR_MODELS[name].map((model) => ({ manufacturer: name, model })));
+    const starts = all.filter((item) => simplify(item.model).startsWith(key));
+    const contains = all.filter(
+      (item) => !simplify(item.model).startsWith(key) && simplify(item.model).includes(key),
+    );
+    return [...starts, ...contains];
+  };
+  // A known manufacturer narrows the models. When none of its models match (the manufacturer
+  // was filled in by an earlier pick, say), every manufacturer is searched instead.
   const brand = knownManufacturer(manufacturer);
-  const all = (brand ? [brand] : MANUFACTURERS).flatMap((name) =>
-    CAR_MODELS[name].map((model) => ({ manufacturer: name, model })),
-  );
-  const starts = all.filter((item) => simplify(item.model).startsWith(key));
-  const contains = all.filter(
-    (item) => !simplify(item.model).startsWith(key) && simplify(item.model).includes(key),
-  );
-  return [...starts, ...contains].slice(0, limit);
+  const narrowed = brand ? among([brand]) : [];
+  return (narrowed.length > 0 ? narrowed : among(MANUFACTURERS)).slice(0, limit);
 }

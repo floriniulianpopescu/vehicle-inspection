@@ -77,9 +77,9 @@ export function useMessageFilters(dateLabel: string) {
   return { search: search.trim(), from, to, bar, key: `${search.trim()}|${from}|${to}` };
 }
 
-/** Whether a message matches the search: by phone (spaces ignored), plate or text. */
+/** Whether a message matches the search: by phone (spaces ignored), plate, make and model, or text. */
 export function matchesSearch(
-  message: { phone: string; plate: string | null; text: string },
+  message: { phone: string; plate: string | null; text: string; carName?: string | null },
   search: string,
 ): boolean {
   if (!search) return true;
@@ -87,7 +87,8 @@ export function matchesSearch(
   if (digits.length >= 3 && message.phone.includes(digits)) return true;
   const plate = compactPlate(search).replace(/[^A-Z0-9]/g, "");
   if (plate && message.plate && message.plate.includes(plate)) return true;
-  return message.text.toLowerCase().includes(search.toLowerCase());
+  const words = search.toLowerCase();
+  return message.text.toLowerCase().includes(words) || (message.carName ?? "").toLowerCase().includes(words);
 }
 
 /** Whether an ISO day falls within the period; an open side has no limit. */

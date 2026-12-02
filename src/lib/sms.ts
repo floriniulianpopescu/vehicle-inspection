@@ -29,8 +29,13 @@ export function clampInterval(text: string): number | null {
 }
 
 /** The first message goes out at once, then one every `interval` seconds. */
+/** The random extra wait before each message, in seconds (the app picks one in this range). */
+export const JITTER_SECONDS = { min: 5, max: 15 } as const;
+
+/** About how long sending takes: the pause plus the average random extra between messages. */
 export function sendingSeconds(count: number, interval: number): number {
-  return Math.max(0, count - 1) * interval;
+  const extra = (JITTER_SECONDS.min + JITTER_SECONDS.max) / 2;
+  return Math.max(0, count - 1) * (interval + extra);
 }
 
 /** Seconds as hours, minutes and seconds: 3930 is { hours: 1, minutes: 5, seconds: 30 }. */

@@ -2,6 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ImageIcon, SendIcon, SquareIcon } from "lucide-react";
 import { DaysInput } from "@/components/days-input";
+import { useCarInfo } from "@/components/data/car-info";
+import { FREQUENCIES } from "@/components/data/car-dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { matchesSearch, useMessageFilters, withinDays } from "@/components/sms/message-filters";
 import { FormError } from "@/components/data/field";
 import { ShowMore, useShowMore } from "@/components/show-more";
@@ -26,6 +35,7 @@ import { Input } from "@/components/ui/input";
 import {
   clampInterval,
   MAX_INTERVAL_SECONDS,
+  JITTER_SECONDS,
   MIN_INTERVAL_SECONDS,
   sendingSeconds,
   splitDuration,
@@ -142,14 +152,21 @@ export function PendingTab({
   const isReminder = group === "remindersSms" || group === "remindersWhatsapp";
   const channel = isSms ? "sms" : "whatsapp";
   const { all, reload, progress, configured, days, setDays } = shared;
+  // Clicking a row shows the car, as in Data; a change there reloads the messages.
+  const carInfo = useCarInfo(reload);
   // Only the reminder lists are long enough to need a search and a period.
   const filters = useMessageFilters(t.data.nextRevision);
   const inGroup = (item: PendingMessage) =>
     groupOf(item) === group && (group !== "custom" || item.customId === customId);
+  // Reminders can be narrowed to one inspection frequency.
+  const [frequency, setFrequency] = useState("all");
   const items = all.filter(
     (item) =>
       inGroup(item) &&
-      (!isReminder || (matchesSearch(item, filters.search) && withinDays(item.dueDate, filters.from, filters.to))),
+      (!isReminder ||
+        (matchesSearch(item, filters.search) &&
+          withinDays(item.dueDate, filters.from, filters.to) &&
+          (frequency === "all" || item.frequency === Number(frequency)))),
   );
   // Ticks the person changed; everything else follows its status.
   const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
@@ -185,7 +202,9 @@ export function PendingTab({
   // Ticked by default: what has not gone through yet. A reminder already delivered by the other
   // channel is left unticked, and SMS is ticked only where WhatsApp failed, so the same client
   // does not get it twice by accident.
+  // A car that already came in is not reminded again.
   const tickedByDefault = (item: PendingMessage) =>
+    !item.cameOn &&
     item.status !== "sent" &&
     item.otherStatus !== "sent" &&
     (group !== "remindersSms" || item.otherStatus === "failed");
@@ -210,7 +229,7 @@ export function PendingTab({
   // Only the drawing is limited; selecting and sending use the whole list.
   const { shown, hidden, more } = useShowMore(
     visible,
-    `${filter}|${statusFilter}|${filters.key}|${all.length}`,
+    `${filter}|${statusFilter}|${filters.key}|${frequency}|${all.length}`,
   );
 
   function toggle(key: string, checked: boolean) {
@@ -324,6 +343,9 @@ export function PendingTab({
                 onBlur={() => setIntervalText(String(interval))}
               />
               <span>{text.units.seconds}</span>
+              <span className="text-xs text-muted-foreground">
+                {fill(text.intervalJitter, JITTER_SECONDS)}
+              </span>
             </label>
             <span
               className={`text-sm ${intervalTooShort ? "text-destructive" : "text-muted-foreground"}`}
@@ -369,6 +391,21 @@ export function PendingTab({
       {isReminder && filters.bar}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {isReminder && (
+          <Select value={frequency} onValueChange={setFrequency}>
+            <SelectTrigger className="w-40" aria-label={t.data.frequency}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t.data.filters.allFrequencies}</SelectItem>
+              {FREQUENCIES.map((months) => (
+                <SelectItem key={months} value={String(months)}>
+                  {t.data.months[months]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         {isReminder && (
           <div role="radiogroup" aria-label={text.filterLabel} className="flex flex-wrap gap-1">
             {FILTERS.map((value) => (
@@ -418,15 +455,23 @@ export function PendingTab({
 
             <TableHead>{t.data.phone}</TableHead>
             <TableHead>{t.data.plate}</TableHead>
+            <TableHead>{text.carName}</TableHead>
             <TableHead>{isReminder ? t.data.nextRevision : text.inspectedOnShort}</TableHead>
+            {isReminder && <TableHead>{t.data.frequency}</TableHead>}
             <TableHead>{text.message}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {visible.length === 0 && <EmptyRow columns={6} />}
+          {visible.length === 0 && <EmptyRow columns={isReminder ? 8 : 7} />}
           {shown.map((item) => (
-            <TableRow key={item.key}>
-              <TableCell>
+            <TableRow
+              key={item.key}
+              className={item.carId != null ? "cursor-pointer" : undefined}
+              title={item.carId != null ? text.openCar : undefined}
+              onClick={() => void carInfo.open(item.carId)}
+            >
+              {/* Ticking does not open the car. */}
+              <TableCell onClick={(event) => event.stopPropagation()}>
                 <Checkbox
                   aria-label={`${text.select} ${formatPhone(item.phone)}`}
                   checked={isChecked(item)}
@@ -450,11 +495,22 @@ export function PendingTab({
                       {text.channels[item.channel === "sms" ? "whatsapp" : "sms"]}: {text.statuses[item.otherStatus]}
                     </span>
                   )}
+                  {item.cameOn && (item.status === "sent" || item.otherStatus === "sent") && (
+                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                      {fill(text.cameOn, { date: displayDate(item.cameOn) })}
+                    </span>
+                  )}
                 </span>
               </TableCell>
               <TableCell className="whitespace-nowrap">{formatPhone(item.phone)}</TableCell>
-              <TableCell className="font-medium">{item.plate ?? "-"}</TableCell>
+              <TableCell className="font-medium text-blue-700 dark:text-blue-300">{item.plate ?? "-"}</TableCell>
+              <TableCell>{item.carName || "-"}</TableCell>
               <TableCell>{displayDate(item.dueDate)}</TableCell>
+              {isReminder && (
+                <TableCell className="whitespace-nowrap">
+                  {item.frequency ? t.data.months[item.frequency] : "-"}
+                </TableCell>
+              )}
               <TableCell className="whitespace-normal">
                 <span className="flex items-start gap-1.5">
                   {item.hasImage && (
@@ -468,6 +524,7 @@ export function PendingTab({
         </TableBody>
       </Table>
       <ShowMore hidden={hidden} onMore={more} />
+      {carInfo.windows}
     </div>
   );
 }

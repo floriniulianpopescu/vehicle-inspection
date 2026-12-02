@@ -21,7 +21,8 @@ describe("sending time", () => {
   test("there is no wait before the first message", () => {
     expect(sendingSeconds(0, 30)).toBe(0);
     expect(sendingSeconds(1, 30)).toBe(0);
-    expect(sendingSeconds(3, 45)).toBe(90);
+    // Two pauses of 45 s, each with 10 s of random extra on average.
+    expect(sendingSeconds(3, 45)).toBe(110);
   });
 
   test("seconds split into hours, minutes and seconds", () => {

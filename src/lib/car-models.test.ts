@@ -26,6 +26,11 @@ describe("model suggestions", () => {
     expect(suggestModels("clio", "Renaul")[0]).toEqual({ manufacturer: "Renault", model: "Clio" });
   });
 
+  test("a model of another manufacturer is still found", () => {
+    // Dacia was filled in by picking Logan; then the model is changed to a Golf.
+    expect(suggestModels("golf", "Dacia")[0]).toEqual({ manufacturer: "Volkswagen", model: "Golf" });
+  });
+
   test("models starting with the text come first", () => {
     const found = suggestModels("ra", "");
     expect(found[0].model.toLowerCase().startsWith("ra")).toBe(true);

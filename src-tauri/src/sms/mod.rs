@@ -21,8 +21,8 @@ use gateway::Gateway;
 use pending::{CHANNEL_SMS, CHANNEL_WHATSAPP};
 use crate::whatsapp;
 pub use pending::{
-    CustomMessage, HistoryFilter, MessageImage, PendingMessage, SentMessage, Template, custom_messages,
-    delete_custom_message, history, remove_custom_image, save_custom_image, save_custom_message,
+    CustomMessage, HistoryFilter, OneMessage, MessageImage, PendingMessage, SentMessage, Template, custom_messages,
+    delete_custom_message, delete_failed, history, remove_custom_image, save_custom_image, save_custom_message,
     save_template, templates,
 };
 use pending::{DEFAULT_REMINDER_DAYS, MAX_REMINDER_DAYS};
@@ -97,6 +97,26 @@ pub struct SmsService {
 
 fn lock_error<T>(error: std::sync::PoisonError<T>) -> AppError {
     AppError::from_message(error.to_string())
+}
+
+/// A random extra wait added to the pause before each message, in seconds, so the messages do
+/// not go out at a fixed rhythm that WhatsApp or the phone network could spot.
+pub const JITTER_SECONDS: (u64, u64) = (5, 15);
+
+/// A fresh random extra wait, between `JITTER_SECONDS`.
+fn jitter() -> Duration {
+    // Tests that shorten the pause do not want it stretched again.
+    #[cfg(debug_assertions)]
+    if std::env::var(INTERVAL_OVERRIDE_VAR).is_ok() {
+        return Duration::ZERO;
+    }
+    let (low, high) = JITTER_SECONDS;
+    let mut random = [0u8; 8];
+    if getrandom::fill(&mut random).is_err() {
+        return Duration::from_secs((low + high) / 2);
+    }
+    let span_ms = (high - low) * 1000;
+    Duration::from_millis(low * 1000 + u64::from_le_bytes(random) % (span_ms + 1))
 }
 
 fn send_interval(seconds: u64) -> Duration {
@@ -328,7 +348,7 @@ async fn send_batch(
         };
 
         if let Some(started) = previous_start
-            && wait_or_stop(&service, interval.saturating_sub(started.elapsed())).await
+            && wait_or_stop(&service, (interval + jitter()).saturating_sub(started.elapsed())).await
         {
             break;
         }
@@ -337,34 +357,67 @@ async fn send_batch(
         }
 
         previous_start = Some(Instant::now());
-        let sent = if message.channel == CHANNEL_WHATSAPP {
-            let stop = whatsapp::Stop { requested: &service.stop_requested, signal: &service.stop_signal };
-            let image = match message.custom_id {
-                Some(id) if message.has_image => {
-                    app.state::<Database>().with(|conn| pending::custom_image(conn, id))?
-                }
-                _ => None,
-            };
-            match whatsapp::send(app, &message.phone, &message.text, image.as_ref(), &stop).await? {
-                whatsapp::Outcome::Sent => true,
-                // Not recorded, so it is offered again next time.
-                whatsapp::Outcome::Stopped => break,
-                _ => false,
-            }
-        } else {
-            let gateway = gateway.ok_or_else(|| AppError::code("sms_not_configured"))?;
-            gateway.send(&message.phone, &message.text).await? == gateway::Outcome::Sent
-        };
-        app.state::<Database>().with(|conn| pending::record(conn, message, sent))?;
-        update_progress(app, |progress| {
-            progress.done += 1;
-            if sent {
-                progress.sent += 1;
-            } else {
-                progress.failed += 1;
-            }
-        })?;
+        // Stopped: not recorded, so it is offered again next time.
+        if !deliver(app, gateway, message).await? {
+            break;
+        }
     }
+    Ok(())
+}
+
+/// Sends one message by its channel, records how it went and counts it in the progress.
+/// False when staff stopped sending before it went.
+async fn deliver(app: &AppHandle, gateway: Option<&Gateway>, message: &PendingMessage) -> Result<bool> {
+    let service = app.state::<SmsService>();
+    let sent = if message.channel == CHANNEL_WHATSAPP {
+        let stop = whatsapp::Stop { requested: &service.stop_requested, signal: &service.stop_signal };
+        let image = match message.custom_id {
+            Some(id) if message.has_image => app.state::<Database>().with(|conn| pending::custom_image(conn, id))?,
+            _ => None,
+        };
+        match whatsapp::send(app, &message.phone, &message.text, image.as_ref(), &stop).await? {
+            whatsapp::Outcome::Sent => true,
+            whatsapp::Outcome::Stopped => return Ok(false),
+            _ => false,
+        }
+    } else {
+        let gateway = gateway.ok_or_else(|| AppError::code("sms_not_configured"))?;
+        gateway.send(&message.phone, &message.text).await? == gateway::Outcome::Sent
+    };
+    app.state::<Database>().with(|conn| pending::record(conn, message, sent))?;
+    update_progress(app, |progress| {
+        progress.done += 1;
+        if sent {
+            progress.sent += 1;
+        } else {
+            progress.failed += 1;
+        }
+    })?;
+    Ok(true)
+}
+
+/// Sends one message written by hand (from a car's window) in the background, the same way as
+/// a list: it is recorded in the history and shows in the progress on the Messages page.
+pub async fn send_one(app: &AppHandle, request: pending::OneMessage) -> Result<()> {
+    let message = app.state::<Database>().with(|conn| pending::one_message(conn, request))?;
+    let gateway = if message.channel == CHANNEL_SMS {
+        let gateway = open_gateway(app).await?;
+        gateway.check().await?;
+        Some(gateway)
+    } else {
+        whatsapp::ensure_ready(app).await?;
+        None
+    };
+    app.state::<SmsService>().begin(1)?;
+    update_progress(app, |_| {})?;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let error = deliver(&app, gateway.as_ref(), &message).await.err();
+        let _ = update_progress(&app, |progress| {
+            progress.active = false;
+            progress.error = error.map(|code| code.as_str().to_string());
+        });
+    });
     Ok(())
 }
 

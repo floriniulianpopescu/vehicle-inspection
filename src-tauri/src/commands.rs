@@ -208,6 +208,12 @@ pub async fn whatsapp_log_out(app: AppHandle) -> Result<(), AppError> {
     whatsapp::log_out(&app)
 }
 
+/// Deletes failed messages: these ids, or with none every failed one the filter shows.
+#[tauri::command]
+pub fn sms_delete_failed(db: Db<'_>, ids: Vec<i64>, filter: sms::HistoryFilter) -> Result<usize, AppError> {
+    db.with(|conn| sms::delete_failed(conn, &ids, &filter))
+}
+
 #[tauri::command]
 pub fn sms_custom_messages(db: Db<'_>) -> Result<Vec<sms::CustomMessage>, AppError> {
     db.with(|conn| sms::custom_messages(conn))
@@ -241,6 +247,12 @@ pub fn sms_pending(app: AppHandle) -> Result<Vec<PendingMessage>, AppError> {
 #[tauri::command]
 pub async fn sms_send(app: AppHandle, keys: Vec<String>, interval_seconds: u64) -> Result<(), AppError> {
     sms::start_sending(&app, keys, interval_seconds).await
+}
+
+/// Sends one message written in a car's window.
+#[tauri::command]
+pub async fn sms_send_one(app: AppHandle, message: sms::OneMessage) -> Result<(), AppError> {
+    sms::send_one(&app, message).await
 }
 
 #[tauri::command]
@@ -286,4 +298,29 @@ pub async fn sms_save_gateway_settings(
 #[tauri::command]
 pub async fn sms_test_gateway(app: AppHandle) -> Result<(), AppError> {
     sms::test_gateway(&app).await
+}
+
+/// The folder holding one folder per car, if chosen.
+#[tauri::command]
+pub fn car_folder_root(app: AppHandle) -> Option<String> {
+    crate::folders::root(&app)
+}
+
+/// Lets staff choose that folder; nothing if they cancelled.
+#[tauri::command]
+pub async fn car_folder_choose(app: AppHandle) -> Result<Option<String>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || crate::folders::choose_root(&app))
+        .await
+        .map_err(|e| AppError::from_message(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn car_folder_clear(app: AppHandle) -> Result<(), AppError> {
+    crate::folders::clear_root(&app)
+}
+
+/// Opens the folder named like the car's plate.
+#[tauri::command]
+pub fn open_car_folder(app: AppHandle, plate: String) -> Result<(), AppError> {
+    crate::folders::open_car_folder(&app, &plate)
 }

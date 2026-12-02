@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckIcon, PlusIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { AutocompleteInput } from "@/components/autocomplete-input";
 import { Input } from "@/components/ui/input";
 import { api, type PickerOption } from "@/lib/api";
 import { fill } from "@/lib/format";
@@ -14,6 +15,9 @@ export function phoneKey(text: string): string {
   if (digits.startsWith("40") && text.trim().startsWith("+")) return `0${digits.slice(2)}`;
   return digits;
 }
+
+/** The suggestion that adds the typed number as a new client. */
+const NEW_KEY = "__new__";
 
 /** Typed numbers not saved yet get negative ids until the form is saved. */
 let nextNewId = -1;
@@ -41,7 +45,7 @@ export function EntityPicker({
   linkedTo?: number | null;
   /** Offers to add the typed phone number as a new client. */
   allowNewPhone?: boolean;
-  /** A shorter list, two rows high. */
+  /** No list box: matching numbers are suggested under the field while typing. */
   compact?: boolean;
 }) {
   const { t } = useI18n();
@@ -83,7 +87,11 @@ export function EntityPicker({
     ![...options, ...selected].some((option) => phoneKey(option.label) === typedKey);
 
   function addTyped() {
-    const option = { id: nextNewId--, label: formatPhone(search.trim()), linked: false };
+    const option = {
+      id: nextNewId--,
+      label: formatPhone(search.trim()),
+      linked: false,
+    };
     onChange(multiple ? [...selected, option] : [option]);
     setSearch("");
   }
@@ -147,58 +155,108 @@ export function EntityPicker({
           ))}
         </div>
       )}
-      <Input
-        value={search}
-        placeholder={t.data.searchOptions}
-        aria-label={`${label}: ${t.data.searchOptions}`}
-        onChange={(event) =>
-          setSearch(kind === "client" ? typingPhone(event.target.value) : event.target.value)
-        }
-        onKeyDown={(event) => {
-          // Enter links the typed number instead of submitting the whole form.
-          if (event.key === "Enter" && linkTyped()) event.preventDefault();
-        }}
-        // Leaving the field links a number typed in another format (from abroad, say).
-        onBlur={() => linkTyped()}
-      />
-      <div className={`${compact ? "h-16" : "h-28"} overflow-y-auto rounded-md border p-1`}>
-        {canAdd && (
-          <button
-            type="button"
-            // Keeps the typing field focused, so leaving it does not link the number twice.
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={addTyped}
-            className="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm font-medium text-primary hover:bg-muted"
-          >
-            <PlusIcon className="size-4" />
-            <span className="flex flex-col">
-              {fill(t.data.addPhone, { phone: formatPhone(search.trim()) })}
-              {!isRomanianPhone(search) && (
-                <span className="text-xs font-normal text-amber-700 dark:text-amber-400">
-                  {t.data.phoneWarning}
+      {compact ? (
+        // In the car form numbers are suggested under the field while typing, like the model.
+        <AutocompleteInput
+          value={search}
+          placeholder={t.data.phonePlaceholder}
+          aria-label={`${label}: ${t.data.phonePlaceholder}`}
+          // Tab picks the highlighted number, like Enter, and moves on to the next field.
+          onChange={(value) => setSearch(kind === "client" ? typingPhone(value) : value)}
+          // Leaving the field links a number typed in another format (from abroad, say).
+          onBlurCapture={() => linkTyped()}
+          suggestions={
+            search.trim() === ""
+              ? []
+              : [
+                  ...(canAdd
+                    ? [
+                        {
+                          key: NEW_KEY,
+                          label: fill(t.data.addPhone, {
+                            phone: formatPhone(search.trim()),
+                          }),
+                          hint: isRomanianPhone(search)
+                            ? undefined
+                            : `⚠ ${t.data.phoneWarningShort}`,
+                        },
+                      ]
+                    : []),
+                  ...options
+                    .filter((option) => !isSelected(option.id))
+                    .slice(0, 8)
+                    .map((option) => ({
+                      key: String(option.id),
+                      label: show(option.label),
+                      hint: option.linked ? t.data.linked : undefined,
+                    })),
+                ]
+          }
+          onPick={(suggestion) => {
+            if (suggestion.key === NEW_KEY) addTyped();
+            else {
+              const option = options.find((candidate) => String(candidate.id) === suggestion.key);
+              if (option) toggle(option);
+              setSearch("");
+            }
+          }}
+        />
+      ) : (
+        <>
+          <Input
+            value={search}
+            placeholder={t.data.searchOptions}
+            aria-label={`${label}: ${t.data.searchOptions}`}
+            onChange={(event) =>
+              setSearch(kind === "client" ? typingPhone(event.target.value) : event.target.value)
+            }
+            onKeyDown={(event) => {
+              // Enter links the typed number instead of submitting the whole form.
+              if (event.key === "Enter" && linkTyped()) event.preventDefault();
+            }}
+            // Leaving the field links a number typed in another format (from abroad, say).
+            onBlur={() => linkTyped()}
+          />
+          <div className="h-28 overflow-y-auto rounded-md border p-1">
+            {canAdd && (
+              <button
+                type="button"
+                // Keeps the typing field focused, so leaving it does not link the number twice.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={addTyped}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm font-medium text-primary hover:bg-muted"
+              >
+                <PlusIcon className="size-4" />
+                <span className="flex flex-col">
+                  {fill(t.data.addPhone, { phone: formatPhone(search.trim()) })}
+                  {!isRomanianPhone(search) && (
+                    <span className="text-xs font-normal text-amber-700 dark:text-amber-400">
+                      {t.data.phoneWarning}
+                    </span>
+                  )}
                 </span>
-              )}
-            </span>
-          </button>
-        )}
-        {options.length === 0 && !canAdd && (
-          <p className="p-2 text-sm text-muted-foreground">{t.data.noOptions}</p>
-        )}
-        {options.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            aria-pressed={isSelected(option.id)}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => toggle(option)}
-            className="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
-          >
-            <CheckIcon className={isSelected(option.id) ? "size-4" : "invisible size-4"} />
-            <span className="flex-1 truncate">{show(option.label)}</span>
-            {option.linked && <Badge variant="outline">{t.data.linked}</Badge>}
-          </button>
-        ))}
-      </div>
+              </button>
+            )}
+            {options.length === 0 && !canAdd && (
+              <p className="p-2 text-sm text-muted-foreground">{t.data.noOptions}</p>
+            )}
+            {options.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={isSelected(option.id)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => toggle(option)}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
+              >
+                <CheckIcon className={isSelected(option.id) ? "size-4" : "invisible size-4"} />
+                <span className="flex-1 truncate">{show(option.label)}</span>
+                {option.linked && <Badge variant="outline">{t.data.linked}</Badge>}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

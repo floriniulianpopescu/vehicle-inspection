@@ -58,7 +58,15 @@ export function CarsTab({
   const [toText, setToText] = useState("");
   // `again`: the form was opened with New car, so after saving another empty one opens,
   // for entering cars one after another. `form` remounts the form each time.
-  const [editing, setEditing] = useState<{ car: Car | null; again: boolean; form: number } | null>(null);
+  // `picked`: the car was chosen from the plate suggestions of the new car form; `plate`: the
+  // plate a new car starts with.
+  const [editing, setEditing] = useState<{
+    car: Car | null;
+    again: boolean;
+    form: number;
+    picked?: boolean;
+    plate?: string;
+  } | null>(null);
   const [deleting, setDeleting] = useState<Car | null>(null);
   const [viewing, setViewing] = useState<Car | null>(null);
 
@@ -130,7 +138,10 @@ export function CarsTab({
             ))}
           </SelectContent>
         </Select>
-        <Button className="ml-auto" onClick={() => setEditing({ car: null, again: true, form: Date.now() })}>
+        <Button
+          className="ml-auto"
+          onClick={() => setEditing({ car: null, again: true, form: Date.now() })}
+        >
           <PlusIcon />
           {t.data.newCar}
         </Button>
@@ -249,7 +260,19 @@ export function CarsTab({
           key={editing.form}
           car={editing.car}
           onClose={() => setEditing(null)}
-          onOpenExisting={(car) => setEditing({ car, again: editing.again, form: Date.now() })}
+          pickedFromPlate={editing.picked}
+          initialPlate={editing.plate}
+          onOpenExisting={(car) =>
+            setEditing({
+              car,
+              again: editing.again,
+              form: Date.now(),
+              picked: !editing.car || editing.picked,
+            })
+          }
+          onBackToNew={(plate) =>
+            setEditing({ car: null, again: editing.again, form: Date.now(), plate })
+          }
           onSaved={(saved) => {
             onChanged();
             if (editing.again) {

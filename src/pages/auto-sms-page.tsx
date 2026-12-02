@@ -120,7 +120,7 @@ export function AutoSmsPage() {
         </TabsContent>
         <TabsContent value="history" className="flex flex-col gap-3">
           <ChannelSwitch value={historyChannel} onChange={setHistoryChannel} />
-          <HistoryTab key={historyChannel} channel={historyChannel} />
+          <HistoryTab key={historyChannel} channel={historyChannel} onDeleted={shared.reload} />
         </TabsContent>
         <TabsContent value="templates">
           <TemplatesTab />

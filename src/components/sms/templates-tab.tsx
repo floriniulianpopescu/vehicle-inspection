@@ -15,18 +15,29 @@ const SAMPLE_DATE = "01.01.2030";
 function TemplateEditor({ template }: { template: SmsTemplate }) {
   const { t } = useI18n();
   const text = t.sms;
-  const [saved, setSaved] = useState(template.text);
-  const [value, setValue] = useState(template.text);
+  const initial = [template.text, template.variants[0] ?? "", template.variants[1] ?? ""];
+  // The main wording, then the two optional variants.
+  const [saved, setSaved] = useState(initial);
+  const [values, setValues] = useState(initial);
   const [error, setError] = useState<string | null>(null);
-  const sample = value.replace(/\{plate\}/g, SAMPLE_PLATE).replace(/\{date\}/g, SAMPLE_DATE);
-  const size = smsSize(sample);
+  const changed = values.some((value, index) => value.trim() !== saved[index]);
+  // SMS is billed by length, so the longest wording counts.
+  const size = values
+    .filter((value) => value.trim() !== "")
+    .map((value) => smsSize(value.replace(/\{plate\}/g, SAMPLE_PLATE).replace(/\{date\}/g, SAMPLE_DATE)))
+    .reduce((longest, next) => (next.characters > longest.characters ? next : longest), smsSize(""));
+
+  function change(index: number, value: string) {
+    setValues((previous) => previous.map((old, at) => (at === index ? value : old)));
+  }
 
   async function save() {
     setError(null);
     try {
-      await api.smsSaveTemplate({ kind: template.kind, text: value });
-      setSaved(value.trim());
-      setValue(value.trim());
+      const trimmed = values.map((value) => value.trim());
+      await api.smsSaveTemplate({ kind: template.kind, text: trimmed[0], variants: trimmed.slice(1) });
+      setSaved(trimmed);
+      setValues(trimmed);
       toast.success(text.templateSaved);
     } catch (failure) {
       setError(errorMessage(t, failure));
@@ -41,9 +52,20 @@ function TemplateEditor({ template }: { template: SmsTemplate }) {
       <CardContent className="flex flex-col gap-2">
         <Textarea
           aria-label={text.kinds[template.kind]}
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
+          value={values[0]}
+          onChange={(event) => change(0, event.target.value)}
         />
+        {[1, 2].map((index) => (
+          <Textarea
+            key={index}
+            rows={2}
+            aria-label={`${text.kinds[template.kind]} ${fill(text.variant, { number: index + 1 })}`}
+            placeholder={fill(text.variantPlaceholder, { number: index + 1 })}
+            value={values[index]}
+            onChange={(event) => change(index, event.target.value)}
+          />
+        ))}
+        <p className="text-xs text-muted-foreground">{text.variantsHint}</p>
         {template.kind === "inspection" && (
           <p className="text-xs text-muted-foreground">{text.placeholders}</p>
         )}
@@ -58,7 +80,7 @@ function TemplateEditor({ template }: { template: SmsTemplate }) {
               ? `${text.smsOnly} ${fill(text.size, { characters: size.characters, parts: size.parts })}`
               : text.whatsappOnly}
           </span>
-          <Button size="sm" disabled={value.trim() === saved} onClick={save}>
+          <Button size="sm" disabled={!changed || values[0].trim() === ""} onClick={save}>
             {t.data.save}
           </Button>
         </div>

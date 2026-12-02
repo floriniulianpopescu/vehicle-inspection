@@ -44,6 +44,8 @@ export type CarFilter = {
   sort: CarSort;
   /** Only plates starting with this (spaces and dashes ignored). */
   platePrefix?: string | null;
+  /** Only this car. */
+  carId?: number | null;
   page: number;
 };
 export type ClientInput = {
@@ -239,6 +241,12 @@ export type PendingMessage = {
   hasImage: boolean;
   /** The custom message this belongs to. */
   customId: number | null;
+  /** The car's make and model, e.g. "Dacia Logan". */
+  carName: string | null;
+  /** ITP reminders: months between the car's inspections. */
+  frequency: Frequency | null;
+  /** ITP reminders sent before the car came in: the day it was inspected. */
+  cameOn: string | null;
   /** The last attempt in this round; sent ones can be sent again. */
   status: "unsent" | "sent" | "failed";
   lastAttempt: string | null;
@@ -251,6 +259,11 @@ export type SentMessage = {
   kind: SmsKind;
   /** For custom messages, their name; empty once the custom message is deleted. */
   customName: string | null;
+  /** The car's make and model, when the message was about a car. */
+  carName: string | null;
+  carId: number | null;
+  /** A sent ITP reminder: the first inspection of the car on or after it was sent. */
+  cameOn: string | null;
   channel: "sms" | "whatsapp";
   phone: string;
   plate: string | null;
@@ -266,7 +279,8 @@ export type SendProgress = {
   failed: number;
   error: string | null;
 };
-export type SmsTemplate = { kind: SmsKind; text: string };
+/** A text and its two optional other wordings (empty when not filled in). */
+export type SmsTemplate = { kind: SmsKind; text: string; variants: string[] };
 /** A message for the cars inspected between `from` and `to` (both included). */
 export type CustomMessage = {
   id: number | null;
@@ -292,6 +306,13 @@ export const api = {
   previewDeleteClient: (id: number) => invoke<DeletePreview>("preview_delete_client", { id }),
   previewDeleteCar: (id: number) => invoke<DeletePreview>("preview_delete_car", { id }),
   carHistory: (id: number) => invoke<CarHistory>("car_history", { id }),
+  /** The folder holding one folder per car, if chosen. */
+  carFolderRoot: () => invoke<string | null>("car_folder_root"),
+  /** Asks for that folder; null if cancelled. */
+  carFolderChoose: () => invoke<string | null>("car_folder_choose"),
+  carFolderClear: () => invoke<void>("car_folder_clear"),
+  /** Opens the folder named like the plate; fails with "folder_root_not_set" or "folder_missing". */
+  openCarFolder: (plate: string) => invoke<void>("open_car_folder", { plate }),
   deleteClient: (id: number) => invoke<void>("delete_client", { id }),
   deleteCar: (id: number) => invoke<void>("delete_car", { id }),
   smsReminderDays: () => invoke<number>("sms_reminder_days"),
@@ -303,11 +324,24 @@ export const api = {
     invoke<number>("sms_interval_seconds", { channel }),
   smsStop: () => invoke<void>("sms_stop"),
   smsProgress: () => invoke<SendProgress>("sms_progress"),
+  /** Deletes failed messages: these ids, or with none every failed one the filter shows. */
+  /** Sends one message written in a car's window; how it went comes as "sms-progress". */
+  smsSendOne: (message: {
+    carId: number;
+    clientId: number;
+    kind: "inspection" | "feedback" | "thanks" | "custom";
+    channel: "whatsapp" | "sms";
+    text: string;
+  }) => invoke<void>("sms_send_one", { message }),
+  smsDeleteFailed: (ids: number[], filter: HistoryFilter) =>
+    invoke<number>("sms_delete_failed", { ids, filter }),
   smsHistory: (page: number, filter: HistoryFilter) =>
     invoke<Page<SentMessage>>("sms_history", { page, filter }),
   smsTemplates: () => invoke<SmsTemplate[]>("sms_templates"),
   smsSaveTemplate: (template: SmsTemplate) =>
-    invoke<void>("sms_save_template", { template: { kind: template.kind, text: template.text } }),
+    invoke<void>("sms_save_template", {
+      template: { kind: template.kind, text: template.text, variants: template.variants },
+    }),
   smsCustomMessages: () => invoke<CustomMessage[]>("sms_custom_messages"),
   smsSaveCustomMessage: (message: CustomMessage) =>
     invoke<number>("sms_save_custom_message", {

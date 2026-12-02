@@ -129,6 +129,9 @@ pub struct CarFilter {
     /// Only plates starting with this, as typed in the car form (spaces and dashes ignored).
     #[serde(default)]
     plate_prefix: Option<String>,
+    /// Only this car, e.g. for its details window opened from a message.
+    #[serde(default)]
+    car_id: Option<i64>,
     page: i64,
 }
 
@@ -431,6 +434,9 @@ pub fn list_cars(conn: &Connection, input: CarFilter) -> Result<Page<Car>> {
     }
     if let Some(to) = input.revision_to {
         filter.add("c.LastRevision <= ?".into(), to);
+    }
+    if let Some(car_id) = input.car_id {
+        filter.add("c.CarID = ?".into(), car_id);
     }
     if let Some(prefix) = input.plate_prefix {
         let prefix: String =
@@ -813,6 +819,7 @@ mod tests {
             revision_to: None,
             sort: Some("plate".into()),
             plate_prefix: None,
+            car_id: None,
             page: 0,
         }
     }
@@ -873,6 +880,15 @@ mod tests {
         assert_eq!(found("b 12"), ["B123ABC", "B12XYZ"]);
         assert_eq!(found("b-123"), ["B123ABC"]);
         assert!(found("12").is_empty());
+    }
+
+    #[test]
+    fn one_car_can_be_loaded_by_its_id() {
+        let mut conn = test_connection();
+        car(&mut conn, "B1AAA");
+        let id = car(&mut conn, "B2AAA");
+        let found = list_cars(&conn, CarFilter { car_id: Some(id), ..car_filter("") }).unwrap();
+        assert_eq!(plates(found), ["B2AAA"]);
     }
 
     #[test]

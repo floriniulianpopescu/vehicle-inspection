@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "next-themes";
 import { BackupCard } from "@/components/backup/backup-card";
+import { CarFolderCard } from "@/components/data/car-folder-card";
 import { GatewayCard } from "@/components/sms/gateway-card";
 import { WhatsAppCard } from "@/components/sms/whatsapp-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -95,6 +96,8 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      <CarFolderCard />
 
       <BackupCard />
 

@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { PencilIcon } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { FolderOpenIcon, PencilIcon } from "lucide-react";
+import { toast } from "sonner";
 import { latestClient } from "@/components/data/car-dialog";
+import { SendOnePanel } from "@/components/data/send-one-panel";
 import { FormError } from "@/components/data/field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { api, errorMessage, type Car, type CarHistory } from "@/lib/api";
-import { displayDate, displayDateTime } from "@/lib/format";
+import { displayDate, displayDateTime, fill } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { formatPhone } from "@/lib/romanian";
 
@@ -45,17 +47,30 @@ export function CarDetailsDialog({
   const [history, setHistory] = useState<CarHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = latestClient(car);
+  // Folders are named by the plate in capitals, e.g. "B999EXP".
+  const folderName = car.plate.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
-  useEffect(() => {
+  async function openFolder() {
+    try {
+      await api.openCarFolder(car.plate);
+    } catch (failure) {
+      if (failure === "folder_missing") toast.error(fill(text.folderMissing, { plate: folderName }));
+      else toast.error(errorMessage(t, failure));
+    }
+  }
+
+  const loadHistory = useCallback(() => {
     api
       .carHistory(car.carId)
       .then(setHistory)
       .catch((failure) => setError(errorMessage(t, failure)));
   }, [car.carId, t]);
 
+  useEffect(loadHistory, [loadHistory]);
+
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
             {car.plate}
@@ -100,13 +115,17 @@ export function CarDetailsDialog({
           <Item label={text.addedOn}>
             {car.createdAt ? displayDateTime(car.createdAt) : "-"}
           </Item>
-          <Item label={text.editedOn}>
-            {car.updatedAt ? displayDateTime(car.updatedAt.slice(0, 19)) : "-"}
-          </Item>
-          <div className="col-span-full">
-            <Item label={text.notes}>
-              <span className="whitespace-pre-wrap">{car.notes || "-"}</span>
-            </Item>
+          {/* Sending a message sits to the right of the last change and the other information. */}
+          <div className="col-span-full grid items-start gap-x-6 gap-y-3 sm:grid-cols-[1fr_2fr]">
+            <div className="flex flex-col gap-3">
+              <Item label={text.editedOn}>
+                {car.updatedAt ? displayDateTime(car.updatedAt.slice(0, 19)) : "-"}
+              </Item>
+              <Item label={text.notes}>
+                <span className="whitespace-pre-wrap">{car.notes || "-"}</span>
+              </Item>
+            </div>
+            <SendOnePanel car={car} latest={latest} onFinished={loadHistory} />
           </div>
         </dl>
 
@@ -157,6 +176,10 @@ export function CarDetailsDialog({
         )}
 
         <DialogFooter>
+          <Button variant="outline" className="sm:mr-auto" onClick={() => void openFolder()}>
+            <FolderOpenIcon />
+            {fill(text.openFolder, { plate: folderName })}
+          </Button>
           <Button variant="outline" onClick={onClose}>
             {text.close}
           </Button>

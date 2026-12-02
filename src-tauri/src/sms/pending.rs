@@ -12,6 +12,8 @@ type Result<T> = std::result::Result<T, AppError>;
 pub const DEFAULT_REMINDER_DAYS: i64 = 30;
 /// About six months.
 pub const MAX_REMINDER_DAYS: i64 = 180;
+/// A car whose ITP has expired is still offered a reminder for this many days afterwards.
+pub const EXPIRED_KEEP_DAYS: i64 = 5;
 /// Feedback requests and thank-yous can be sent for this many days after the inspection,
 /// counting its day.
 pub const AFTER_VISIT_DAYS: i64 = 7;
@@ -40,6 +42,13 @@ pub struct PendingMessage {
     pub plate: Option<String>,
     pub due_date: String,
     pub text: String,
+    /// The car's make and model, e.g. "Dacia Logan".
+    pub car_name: Option<String>,
+    /// For ITP reminders: months between the car's inspections (6, 12, 24 or 36).
+    pub frequency: Option<i64>,
+    /// For ITP reminders sent before the car came in: the day it was inspected. Such cars stay
+    /// listed for a week after the visit.
+    pub came_on: Option<String>,
     /// The custom message this belongs to.
     pub custom_id: Option<i64>,
     /// The custom message has a picture to send with it.
@@ -57,6 +66,10 @@ pub struct PendingMessage {
 
 pub const STATUS_UNSENT: &str = "unsent";
 
+/// The car's make and model, e.g. "Dacia Logan"; a model saved as "-" (unknown) is left out.
+/// Needs the car as `c`.
+const CAR_NAME: &str = "trim(c.Manufacturer || CASE WHEN c.Model = '-' THEN '' ELSE ' ' || c.Model END)";
+
 /// Splits "sent|2026-11-14T10:00:00" from the status subqueries.
 fn attempt(value: Option<String>) -> (String, Option<String>) {
     match value.as_deref().and_then(|value| value.split_once('|')) {
@@ -72,6 +85,11 @@ pub struct SentMessage {
     kind: String,
     /// For custom messages, their name (empty once the custom message is deleted).
     custom_name: Option<String>,
+    /// The car's make and model, when the message was about a car.
+    car_name: Option<String>,
+    car_id: Option<i64>,
+    /// For a sent ITP reminder: the first inspection of the car on or after the day it was sent.
+    came_on: Option<String>,
     channel: String,
     phone: String,
     plate: Option<String>,
@@ -85,7 +103,13 @@ pub struct SentMessage {
 pub struct Template {
     kind: String,
     text: String,
+    /// The two optional other wordings; empty when not filled in.
+    #[serde(default)]
+    variants: Vec<String>,
 }
+
+/// How many other wordings a text can have besides the main one.
+const MAX_VARIANTS: usize = 2;
 
 /// A message written for the cars inspected in a period.
 #[derive(Serialize, Deserialize)]
@@ -109,8 +133,32 @@ pub struct MessageImage {
     pub base64: String,
 }
 
-fn template(conn: &Connection, kind: &str) -> Result<String> {
-    Ok(conn.query_row("SELECT Text FROM sms_templates WHERE Type = ?1", [kind], |row| row.get(0))?)
+/// The text's wordings: the main one, then the filled-in variants.
+fn template(conn: &Connection, kind: &str) -> Result<Vec<String>> {
+    let (text, second, third): (String, Option<String>, Option<String>) = conn.query_row(
+        "SELECT Text, Variant2, Variant3 FROM sms_templates WHERE Type = ?1",
+        [kind],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(std::iter::once(text)
+        .chain([second, third].into_iter().flatten().filter(|variant| !variant.trim().is_empty()))
+        .collect())
+}
+
+/// One of the wordings for a message. The choice spreads across clients but is the same every
+/// time for one message, so the text listed is the text sent.
+fn pick<'a>(wordings: &'a [String], seed: &str) -> &'a str {
+    // FNV-1a: stable across runs and versions, unlike the standard library's hasher.
+    let hash = seed.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    // FNV's lowest bits barely change between similar keys; mixing (the SplitMix64 finish) lets
+    // every bit count before picking.
+    let mut mixed = hash;
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^= mixed >> 31;
+    &wordings[(mixed % wordings.len() as u64) as usize]
 }
 
 fn display_date(iso: &str) -> String {
@@ -131,7 +179,8 @@ fn reminder_attempt(channel: &str) -> String {
     format!(
         "(SELECT m.Status || '|' || m.SentAt FROM messages m INDEXED BY messages_car
           WHERE m.CarID = d.CarID AND m.ClientID = cl.ClientID AND m.Type = 'inspection'
-            AND m.Channel = '{channel}' AND substr(m.SentAt, 1, 10) >= d.LastRevision
+            AND m.Channel = '{channel}'
+            AND substr(m.SentAt, 1, 10) BETWEEN d.CycleStart AND d.CycleEnd
           ORDER BY m.SentAt DESC, m.MessageID DESC LIMIT 1)"
     )
 }
@@ -145,12 +194,35 @@ fn due_inspections(conn: &Connection, today: &str, days: i64) -> Result<Vec<Pend
     let wording = template(conn, KIND_INSPECTION)?;
     let sql = format!(
         "WITH due AS MATERIALIZED (
-             SELECT c.CarID, c.Plate, c.LastRevision, {next} AS NextRevision,
+             -- Cars due: their reminders count from their last inspection on.
+             SELECT c.CarID, c.Plate, c.LastRevision AS CycleStart, '9999-12-31' AS CycleEnd,
+                    NULL AS CameOn, {next} AS NextRevision, {name} AS CarName, c.RevisionFrequency,
                     (SELECT i.ClientID FROM inspections i WHERE i.CarID = c.CarID
                      ORDER BY i.Date DESC LIMIT 1) AS LatestClient
              FROM cars c
              WHERE c.LastRevision IS NOT NULL
                AND {next} <= date(?1, '+' || ?2 || ' days')
+               AND {next} >= date(?1, '-{EXPIRED_KEEP_DAYS} days')
+             UNION ALL
+             -- Cars that came in this past week after a reminder was sent: listed a while longer,
+             -- with the reminder of the cycle before the visit and the date it was due.
+             SELECT c.CarID, c.Plate, COALESCE(p.Previous, '0000-01-01'), c.LastRevision, c.LastRevision,
+                    CASE WHEN p.Previous IS NULL THEN {next}
+                         ELSE date(p.Previous, '+' || c.RevisionFrequency || ' months', 'floor') END,
+                    {name}, c.RevisionFrequency,
+                    (SELECT i.ClientID FROM inspections i WHERE i.CarID = c.CarID
+                     ORDER BY i.Date DESC LIMIT 1)
+             FROM cars c
+             JOIN (SELECT c2.CarID,
+                          (SELECT MAX(i2.Date) FROM inspections i2
+                           WHERE i2.CarID = c2.CarID AND i2.Date < c2.LastRevision) AS Previous
+                   FROM cars c2
+                   WHERE c2.LastRevision BETWEEN date(?1, '-{came_back} days') AND ?1) p ON p.CarID = c.CarID
+             WHERE NOT ({next} <= date(?1, '+' || ?2 || ' days'))
+               AND EXISTS (SELECT 1 FROM messages m INDEXED BY messages_car
+                           WHERE m.CarID = c.CarID AND m.Type = 'inspection' AND m.Status = 'sent'
+                             AND substr(m.SentAt, 1, 10)
+                                 BETWEEN COALESCE(p.Previous, '0000-01-01') AND c.LastRevision)
          ),
          -- Two plain lookups instead of one join with OR, which made SQLite compare every due
          -- car with every client (seconds with a few thousand cars).
@@ -161,15 +233,17 @@ fn due_inspections(conn: &Connection, today: &str, days: i64) -> Result<Vec<Pend
              WHERE d.LatestClient IS NULL
          )
          SELECT d.CarID, d.Plate, d.NextRevision, cl.ClientID, cl.Phone,
-                {whatsapp} AS WhatsApp, {sms} AS Sms
+                {whatsapp} AS WhatsApp, {sms} AS Sms, d.CarName, d.RevisionFrequency, d.CameOn
          FROM recipients r
          JOIN due d ON d.CarID = r.CarID
          JOIN clients cl ON cl.ClientID = r.ClientID
          WHERE cl.SmsOptOut = 0
          ORDER BY d.NextRevision, d.Plate, cl.Phone",
         next = data::NEXT_REVISION,
+        name = CAR_NAME,
         whatsapp = reminder_attempt(CHANNEL_WHATSAPP),
         sms = reminder_attempt(CHANNEL_SMS),
+        came_back = AFTER_VISIT_DAYS - 1,
     );
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map(params![today, days], |row| {
@@ -181,12 +255,18 @@ fn due_inspections(conn: &Connection, today: &str, days: i64) -> Result<Vec<Pend
             row.get::<_, String>(4)?,
             row.get::<_, Option<String>>(5)?,
             row.get::<_, Option<String>>(6)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, i64>(8)?,
+            row.get::<_, Option<String>>(9)?,
         ))
     })?;
     let mut messages = Vec::new();
     for row in rows {
-        let (car_id, plate, due_date, client_id, phone, whatsapp, sms) = row?;
-        let text = wording.replace("{plate}", &plate).replace("{date}", &display_date(&due_date));
+        let (car_id, plate, due_date, client_id, phone, whatsapp, sms, car_name, frequency, came_on) = row?;
+        // Both channels' copies of a reminder use the same wording.
+        let text = pick(&wording, &format!("{client_id}:{car_id}:{due_date}"))
+            .replace("{plate}", &plate)
+            .replace("{date}", &display_date(&due_date));
         let (whatsapp_status, whatsapp_at) = attempt(whatsapp);
         let (sms_status, sms_at) = attempt(sms);
         let message = |channel: &str, own: (&String, &Option<String>), other: (&String, &Option<String>)| {
@@ -200,6 +280,9 @@ fn due_inspections(conn: &Connection, today: &str, days: i64) -> Result<Vec<Pend
                 text: text.clone(),
                 plate: Some(plate.clone()),
                 due_date: due_date.clone(),
+                car_name: Some(car_name.clone()),
+                frequency: Some(frequency),
+                came_on: came_on.clone(),
                 custom_id: None,
                 has_image: false,
                 status: own.0.clone(),
@@ -238,7 +321,8 @@ fn due_after_visit(conn: &Connection, today: &str, kind: &str) -> Result<Vec<Pen
                 (SELECT m.Status || '|' || m.SentAt FROM messages m INDEXED BY messages_car
                  WHERE m.Type = ?2 AND m.ClientID = cl.ClientID AND m.CarID = c.CarID
                    AND substr(m.SentAt, 1, 10) >= v.Date
-                 ORDER BY m.SentAt DESC, m.MessageID DESC LIMIT 1)
+                 ORDER BY m.SentAt DESC, m.MessageID DESC LIMIT 1),
+                {name}
          FROM recipients r
          JOIN visits v ON v.InspectionID = r.InspectionID
          JOIN cars c ON c.CarID = v.CarID
@@ -246,6 +330,7 @@ fn due_after_visit(conn: &Connection, today: &str, kind: &str) -> Result<Vec<Pen
          WHERE cl.SmsOptOut = 0 AND c.Feedback = ?3
          ORDER BY v.Date DESC, c.Plate, cl.Phone",
         back = AFTER_VISIT_DAYS - 1,
+        name = CAR_NAME,
     ))?;
     let wants_feedback = kind == KIND_FEEDBACK;
     let rows = statement.query_map(params![today, kind, wants_feedback], |row| {
@@ -254,16 +339,21 @@ fn due_after_visit(conn: &Connection, today: &str, kind: &str) -> Result<Vec<Pen
         let client_id: i64 = row.get(2)?;
         let date: String = row.get(4)?;
         let (status, last_attempt) = attempt(row.get(5)?);
+        let key = format!("{kind}:{client_id}:{car_id}:{date}");
+        let text = pick(&wording, &key).replace("{plate}", &plate);
         Ok(PendingMessage {
-            key: format!("{kind}:{client_id}:{car_id}:{date}"),
+            key,
             kind: kind.to_string(),
             channel: CHANNEL_WHATSAPP.to_string(),
             client_id,
             car_id: Some(car_id),
             phone: row.get(3)?,
-            text: wording.replace("{plate}", &plate),
+            text,
             plate: Some(plate),
             due_date: date,
+            car_name: row.get(6)?,
+            frequency: None,
+            came_on: None,
             custom_id: None,
             has_image: false,
             status,
@@ -292,7 +382,7 @@ fn due_custom(conn: &Connection) -> Result<Vec<PendingMessage>> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "WITH visits AS MATERIALIZED (
              SELECT i.InspectionID, i.CarID, i.ClientID, i.Date FROM inspections i
              WHERE i.Date BETWEEN ?1 AND ?2
@@ -308,14 +398,15 @@ fn due_custom(conn: &Connection) -> Result<Vec<PendingMessage>> {
          SELECT c.CarID, c.Plate, cl.ClientID, cl.Phone, v.Date,
                 (SELECT m.Status || '|' || m.SentAt FROM messages m INDEXED BY messages_car
                  WHERE m.CustomID = ?3 AND m.ClientID = cl.ClientID AND m.CarID = c.CarID
-                 ORDER BY m.SentAt DESC, m.MessageID DESC LIMIT 1)
+                 ORDER BY m.SentAt DESC, m.MessageID DESC LIMIT 1),
+                {CAR_NAME}
          FROM recipients r
          JOIN visits v ON v.InspectionID = r.InspectionID
          JOIN cars c ON c.CarID = v.CarID
          JOIN clients cl ON cl.ClientID = r.ClientID
          WHERE cl.SmsOptOut = 0
-         ORDER BY v.Date DESC, c.Plate, cl.Phone",
-    )?;
+         ORDER BY v.Date DESC, c.Plate, cl.Phone"
+    ))?;
     let mut all = Vec::new();
     for (custom_id, wording, from, to, has_image) in customs {
         let rows = statement.query_map(params![from, to, custom_id], |row| {
@@ -333,6 +424,9 @@ fn due_custom(conn: &Connection) -> Result<Vec<PendingMessage>> {
                 text: wording.replace("{plate}", &plate),
                 plate: Some(plate),
                 due_date: row.get(4)?,
+                car_name: row.get(6)?,
+                frequency: None,
+                came_on: None,
                 custom_id: Some(custom_id),
                 has_image,
                 status,
@@ -391,8 +485,67 @@ pub fn record(conn: &Connection, message: &PendingMessage, sent: bool) -> Result
     Ok(())
 }
 
+/// A message written by hand for one car and one of its clients.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OneMessage {
+    pub car_id: i64,
+    pub client_id: i64,
+    /// "inspection", "feedback", "thanks" or "custom" (written from scratch).
+    pub kind: String,
+    /// "whatsapp" or "sms".
+    pub channel: String,
+    pub text: String,
+}
+
+/// The message to send for `request`, checked: a known car and client, a known type and
+/// channel, and some text.
+pub fn one_message(conn: &Connection, request: OneMessage) -> Result<PendingMessage> {
+    let text = request.text.trim();
+    let kinds = [KIND_INSPECTION, KIND_FEEDBACK, KIND_THANKS, KIND_CUSTOM];
+    if text.is_empty()
+        || !kinds.contains(&request.kind.as_str())
+        || ![CHANNEL_SMS, CHANNEL_WHATSAPP].contains(&request.channel.as_str())
+    {
+        return Err(AppError::code("required_fields"));
+    }
+    let (plate, car_name, frequency): (String, String, i64) = conn
+        .query_row(
+            &format!("SELECT c.Plate, {CAR_NAME}, c.RevisionFrequency FROM cars c WHERE c.CarID = ?1"),
+            [request.car_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::code("not_found"))?;
+    let phone: String = conn
+        .query_row("SELECT Phone FROM clients WHERE ClientID = ?1", [request.client_id], |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| AppError::code("not_found"))?;
+    let today: String = conn.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?;
+    Ok(PendingMessage {
+        key: format!("one:{}:{}:{}", request.kind, request.client_id, request.car_id),
+        kind: request.kind,
+        channel: request.channel,
+        client_id: request.client_id,
+        car_id: Some(request.car_id),
+        phone,
+        plate: Some(plate),
+        due_date: today,
+        text: text.to_string(),
+        car_name: Some(car_name),
+        frequency: Some(frequency),
+        came_on: None,
+        custom_id: None,
+        has_image: false,
+        status: STATUS_UNSENT.to_string(),
+        last_attempt: None,
+        other_status: None,
+        other_attempt: None,
+    })
+}
+
 /// Which sent messages to list.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryFilter {
     /// "sms" or "whatsapp".
@@ -411,23 +564,65 @@ pub struct HistoryFilter {
 }
 
 /// Messages sent through one channel, newest first, narrowed by `filter`.
-pub fn history(conn: &Connection, page: i64, filter: &HistoryFilter) -> Result<Page<SentMessage>> {
-    let search = filter.search.trim();
-    let text = (!search.is_empty()).then_some(search);
-    // Phones are stored as digits and plates without spaces, so "0722 123" and "b 12" match.
-    let digits: String = search.chars().filter(char::is_ascii_digit).collect();
-    let digits = (digits.len() >= 3).then_some(digits);
-    let plate: String = search.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_uppercase).collect();
-    let plate = (!plate.is_empty()).then_some(plate);
-    // ?1 and ?2 are the page; the count leaves them unused.
-    let matching = "FROM messages m
+/// The messages a `HistoryFilter` picks: ?3 to ?9 as `search_terms` gives them.
+const HISTORY_MATCHING: &str = "FROM messages m
          JOIN clients cl ON cl.ClientID = m.ClientID
          LEFT JOIN cars c ON c.CarID = m.CarID
          WHERE m.Channel = ?3 AND (?4 IS NULL OR m.Status = ?4)
            AND (?5 IS NULL OR m.Text LIKE '%' || ?5 || '%'
+                OR (c.Manufacturer || ' ' || c.Model) LIKE '%' || ?5 || '%'
                 OR cl.Phone LIKE '%' || ?6 || '%' OR c.Plate LIKE '%' || ?7 || '%')
            AND (?8 IS NULL OR substr(m.SentAt, 1, 10) >= ?8)
            AND (?9 IS NULL OR substr(m.SentAt, 1, 10) <= ?9)";
+
+/// The search as text, phone digits and plate. Phones are stored as digits and plates without
+/// spaces, so "0722 123" and "b 12" match.
+fn search_terms(search: &str) -> (Option<&str>, Option<String>, Option<String>) {
+    let search = search.trim();
+    let digits: String = search.chars().filter(char::is_ascii_digit).collect();
+    let plate: String = search.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_uppercase).collect();
+    (
+        (!search.is_empty()).then_some(search),
+        (digits.len() >= 3).then_some(digits),
+        (!plate.is_empty()).then_some(plate),
+    )
+}
+
+/// Deletes failed messages: the ones with these ids, or with none given every failed one the
+/// filter shows. Sent messages are never deleted. Returns how many went.
+pub fn delete_failed(conn: &Connection, ids: &[i64], filter: &HistoryFilter) -> Result<usize> {
+    if !ids.is_empty() {
+        let mut deleted = 0;
+        for id in ids {
+            deleted += conn.execute("DELETE FROM messages WHERE MessageID = ?1 AND Status = 'failed'", [id])?;
+        }
+        return Ok(deleted);
+    }
+    let (text, digits, plate) = search_terms(&filter.search);
+    // ?1 and ?2 are the page in the listing; unused here.
+    Ok(conn.execute(
+        &format!(
+            "DELETE FROM messages WHERE MessageID IN (SELECT m.MessageID {HISTORY_MATCHING})
+             AND Status = 'failed'"
+        ),
+        params![
+            None::<i64>,
+            None::<i64>,
+            filter.channel,
+            "failed",
+            text,
+            digits,
+            plate,
+            filter.from,
+            filter.to
+        ],
+    )?)
+}
+
+pub fn history(conn: &Connection, page: i64, filter: &HistoryFilter) -> Result<Page<SentMessage>> {
+    let (text, digits, plate) = search_terms(&filter.search);
+    // ?1 and ?2 are the page; the count leaves them unused.
+    let matching = HISTORY_MATCHING;
     let values = params![
         data::PAGE_SIZE,
         page * data::PAGE_SIZE,
@@ -442,7 +637,11 @@ pub fn history(conn: &Connection, page: i64, filter: &HistoryFilter) -> Result<P
     let total: i64 = conn.query_row(&format!("SELECT COUNT(*) {matching}"), values, |row| row.get(0))?;
     let mut statement = conn.prepare(&format!(
         "SELECT m.MessageID, m.Type, m.Channel, cl.Phone, c.Plate, m.Text, m.SentAt, m.Status,
-                (SELECT cm.Name FROM custom_messages cm WHERE cm.CustomID = m.CustomID)
+                (SELECT cm.Name FROM custom_messages cm WHERE cm.CustomID = m.CustomID),
+                CASE WHEN c.CarID IS NULL THEN NULL ELSE {CAR_NAME} END, c.CarID,
+                CASE WHEN m.Type = 'inspection' AND m.Status = 'sent' THEN
+                    (SELECT MIN(i.Date) FROM inspections i
+                     WHERE i.CarID = m.CarID AND i.Date >= substr(m.SentAt, 1, 10)) END
          {matching}
          ORDER BY m.SentAt DESC, m.MessageID DESC
          LIMIT ?1 OFFSET ?2"
@@ -459,6 +658,9 @@ pub fn history(conn: &Connection, page: i64, filter: &HistoryFilter) -> Result<P
                 sent_at: row.get(6)?,
                 status: row.get(7)?,
                 custom_name: row.get(8)?,
+                car_name: row.get(9)?,
+                car_id: row.get(10)?,
+                came_on: row.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -467,11 +669,18 @@ pub fn history(conn: &Connection, page: i64, filter: &HistoryFilter) -> Result<P
 
 pub fn templates(conn: &Connection) -> Result<Vec<Template>> {
     let mut statement = conn.prepare(
-        "SELECT Type, Text FROM sms_templates
+        "SELECT Type, Text, Variant2, Variant3 FROM sms_templates
          ORDER BY CASE Type WHEN 'inspection' THEN 0 WHEN 'feedback' THEN 1 ELSE 2 END",
     )?;
     let rows = statement
-        .query_map([], |row| Ok(Template { kind: row.get(0)?, text: row.get(1)? }))?
+        .query_map([], |row| {
+            let variants: [Option<String>; MAX_VARIANTS] = [row.get(2)?, row.get(3)?];
+            Ok(Template {
+                kind: row.get(0)?,
+                text: row.get(1)?,
+                variants: variants.into_iter().map(Option::unwrap_or_default).collect(),
+            })
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
@@ -481,7 +690,17 @@ pub fn save_template(conn: &Connection, input: Template) -> Result<()> {
     if text.is_empty() || !TEMPLATE_KINDS.contains(&input.kind.as_str()) {
         return Err(AppError::code("required_fields"));
     }
-    conn.execute("UPDATE sms_templates SET Text = ?1 WHERE Type = ?2", params![text, input.kind])?;
+    if input.variants.len() > MAX_VARIANTS {
+        return Err(AppError::code("required_fields"));
+    }
+    // An empty variant is not used.
+    let variant = |index: usize| {
+        input.variants.get(index).map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+    };
+    conn.execute(
+        "UPDATE sms_templates SET Text = ?1, Variant2 = ?2, Variant3 = ?3 WHERE Type = ?4",
+        params![text, variant(0), variant(1), input.kind],
+    )?;
     Ok(())
 }
 
@@ -682,10 +901,14 @@ mod tests {
     }
 
     #[test]
-    fn overdue_cars_are_listed_and_unknown_dates_are_not() {
+    fn expired_cars_stay_listed_for_five_days_and_unknown_dates_are_not() {
         let conn = test_connection();
-        let overdue = add_car(&conn, "B1AAA", Some("2029-01-01"));
-        add_client(&conn, "0722000001", Some(overdue));
+        // Expired on 10 June, five days before 15 June: still listed.
+        let recent = add_car(&conn, "B1AAA", Some("2029-06-10"));
+        add_client(&conn, "0722000001", Some(recent));
+        // Expired on 9 June: six days ago, gone.
+        let older = add_car(&conn, "B3AAA", Some("2029-06-09"));
+        add_client(&conn, "0722000003", Some(older));
         let unknown = add_car(&conn, "B2AAA", None);
         add_client(&conn, "0722000002", Some(unknown));
 
@@ -878,6 +1101,7 @@ mod tests {
         assert_eq!(custom[0].text, "Salut B1AAA!");
         assert_eq!(custom[0].due_date, "2030-03-10");
         assert_eq!(custom[0].custom_id, Some(id));
+        assert_eq!(custom[0].car_name.as_deref(), Some("Dacia Logan"));
 
         record(&conn, &custom[0], true).unwrap();
         let again = pending_at(&conn, TODAY, DAYS).unwrap().into_iter().find(|m| m.kind == KIND_CUSTOM).unwrap();
@@ -934,13 +1158,44 @@ mod tests {
         let conn = test_connection();
         let car = add_car(&conn, "B1AAA", Some("2029-07-15"));
         add_client(&conn, "0722000001", Some(car));
-        save_template(&conn, Template { kind: "inspection".into(), text: " Salut {plate} ".into() }).unwrap();
+        save_template(&conn, Template { kind: "inspection".into(), text: " Salut {plate} ".into(), variants: vec![] })
+            .unwrap();
         assert_eq!(pending_at(&conn, TODAY, DAYS).unwrap()[0].text, "Salut B1AAA");
 
-        let empty = Template { kind: "inspection".into(), text: "  ".into() };
+        let empty = Template { kind: "inspection".into(), text: "  ".into(), variants: vec![] };
         assert_eq!(save_template(&conn, empty), Err(AppError::code("required_fields")));
-        let gone = Template { kind: "christmas".into(), text: "Crăciun fericit".into() };
+        let gone = Template { kind: "christmas".into(), text: "Crăciun fericit".into(), variants: vec![] };
         assert_eq!(save_template(&conn, gone), Err(AppError::code("required_fields")));
+    }
+
+    #[test]
+    fn messages_use_one_of_the_filled_in_wordings_the_same_each_time() {
+        let conn = test_connection();
+        for index in 0..30 {
+            let car = add_car(&conn, &format!("B{index:02}AAA"), Some("2029-07-15"));
+            add_client(&conn, &format!("07220000{index:02}"), Some(car));
+        }
+        let wordings = ["Unu {plate}".to_string(), "  ".to_string(), "Trei {plate}".to_string()];
+        save_template(
+            &conn,
+            Template { kind: "inspection".into(), text: wordings[0].clone(), variants: wordings[1..].to_vec() },
+        )
+        .unwrap();
+        let texts = || -> Vec<String> {
+            pending_at(&conn, TODAY, DAYS).unwrap().into_iter().map(|message| message.text).collect()
+        };
+        let first = texts();
+        // The empty variant is never used, both others are.
+        assert!(first.iter().all(|text| text.starts_with("Unu ") || text.starts_with("Trei ")));
+        assert!(first.iter().any(|text| text.starts_with("Unu ")));
+        assert!(first.iter().any(|text| text.starts_with("Trei ")));
+        assert_eq!(texts(), first);
+        // A reminder's WhatsApp and SMS copies say the same.
+        for pair in first.chunks(2) {
+            assert_eq!(pair[0], pair[1]);
+        }
+        let saved = templates(&conn).unwrap().into_iter().find(|template| template.kind == "inspection").unwrap();
+        assert_eq!(saved.variants, ["", "Trei {plate}"]);
     }
 
     #[test]
@@ -995,6 +1250,62 @@ mod tests {
     }
 
     #[test]
+    fn a_message_written_by_hand_is_checked_and_recorded_like_the_others() {
+        let conn = test_connection();
+        let car = add_car(&conn, "B1AAA", Some("2029-07-15"));
+        let client = add_client(&conn, "0722000001", Some(car));
+        let request = |kind: &str, channel: &str, text: &str| OneMessage {
+            car_id: car,
+            client_id: client,
+            kind: kind.into(),
+            channel: channel.into(),
+            text: text.into(),
+        };
+        let message = one_message(&conn, request("custom", CHANNEL_WHATSAPP, " Salut! ")).unwrap();
+        assert_eq!((message.phone.as_str(), message.text.as_str()), ("0722000001", "Salut!"));
+        record(&conn, &message, true).unwrap();
+        let history = history(&conn, 0, &HistoryFilter { channel: CHANNEL_WHATSAPP.into(), ..Default::default() });
+        assert_eq!(history.unwrap().rows[0].kind, "custom");
+
+        let required = Err(AppError::code("required_fields"));
+        assert_eq!(one_message(&conn, request("custom", CHANNEL_WHATSAPP, "  ")).map(|_| ()), required);
+        assert_eq!(one_message(&conn, request("christmas", CHANNEL_WHATSAPP, "x")).map(|_| ()), required);
+        assert_eq!(one_message(&conn, request("thanks", "fax", "x")).map(|_| ()), required);
+        let missing = OneMessage { car_id: 999, ..request("thanks", CHANNEL_SMS, "x") };
+        assert_eq!(one_message(&conn, missing).map(|_| ()), Err(AppError::code("not_found")));
+    }
+
+    #[test]
+    fn only_failed_messages_can_be_deleted() {
+        let conn = test_connection();
+        let car = add_car(&conn, "B12ABC", None);
+        let client = add_client(&conn, "0722000001", Some(car));
+        log(&conn, client, Some(car), "inspection", "2030-06-10T10:00:00", "failed");
+        log(&conn, client, Some(car), "inspection", "2030-06-11T10:00:00", "sent");
+        log(&conn, client, Some(car), "inspection", "2030-06-12T10:00:00", "failed");
+        log_by(&conn, client, Some(car), "inspection", "2030-06-12T11:00:00", "failed", CHANNEL_WHATSAPP);
+        let ids: Vec<i64> = conn
+            .prepare("SELECT MessageID FROM messages ORDER BY MessageID")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let sms = HistoryFilter { channel: CHANNEL_SMS.into(), ..Default::default() };
+        let count = |status: &str| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM messages WHERE Status = ?1", [status], |r| r.get(0)).unwrap()
+        };
+
+        // A sent one is left alone even when asked for.
+        assert_eq!(delete_failed(&conn, &[ids[0], ids[1]], &sms).unwrap(), 1);
+        assert_eq!(count("sent"), 1);
+        // Every failed SMS the filter shows; the failed WhatsApp one stays.
+        assert_eq!(delete_failed(&conn, &[], &sms).unwrap(), 1);
+        assert_eq!(count("failed"), 1);
+        assert_eq!(count("sent"), 1);
+    }
+
+    #[test]
     fn history_can_be_searched_and_limited_to_days() {
         let conn = test_connection();
         let car = add_car(&conn, "B12ABC", None);
@@ -1034,6 +1345,38 @@ mod tests {
     }
 
     #[test]
+    fn a_car_that_came_after_its_reminder_stays_listed_for_a_week() {
+        let conn = test_connection();
+        // Due on 15 July 2030; reminded on 10 June, came in on 12 June.
+        let reminded = add_car(&conn, "B1AAA", Some("2029-07-15"));
+        let client = add_client(&conn, "0722000001", Some(reminded));
+        inspect(&conn, Some(client), reminded, "2029-07-15");
+        log_by(&conn, client, Some(reminded), "inspection", "2030-06-10T10:00:00", "sent", CHANNEL_WHATSAPP);
+        inspect(&conn, Some(client), reminded, "2030-06-12");
+        conn.execute("UPDATE cars SET LastRevision = '2030-06-12' WHERE CarID = ?1", [reminded]).unwrap();
+        // Came in too, but was never reminded: not listed.
+        let unreminded = add_car(&conn, "B2AAA", Some("2030-06-12"));
+        let other = add_client(&conn, "0722000002", Some(unreminded));
+        inspect(&conn, Some(other), unreminded, "2030-06-12");
+
+        let listed = |today: &str| -> Vec<PendingMessage> {
+            pending_at(&conn, today, DAYS).unwrap().into_iter().filter(|m| m.kind == KIND_INSPECTION).collect()
+        };
+        let found = listed(TODAY);
+        assert_eq!(found.len(), 2, "once per channel");
+        let whatsapp = found.iter().find(|m| m.channel == CHANNEL_WHATSAPP).unwrap();
+        assert_eq!(whatsapp.came_on.as_deref(), Some("2030-06-12"));
+        assert_eq!(whatsapp.status, "sent");
+        assert_eq!(whatsapp.due_date, "2030-07-15");
+        // 12 June + 6 days is the last day it shows.
+        assert_eq!(listed("2030-06-18").len(), 2);
+        assert!(listed("2030-06-19").is_empty());
+
+        let history = history(&conn, 0, &HistoryFilter { channel: CHANNEL_WHATSAPP.into(), ..Default::default() });
+        assert_eq!(history.unwrap().rows[0].came_on.as_deref(), Some("2030-06-12"));
+    }
+
+    #[test]
     fn every_reminder_can_go_by_whatsapp_or_sms_and_shows_how_the_other_went() {
         let conn = test_connection();
         let car = add_car(&conn, "B1AAA", Some("2029-07-15"));
@@ -1052,6 +1395,8 @@ mod tests {
         assert_eq!(sms.key, format!("inspection:sms:{client}:{car}"));
         assert_eq!(sms.last_attempt.as_deref(), Some("2030-06-11T10:00:00"));
         assert_eq!(sms.other_status.as_deref(), Some("failed"));
+        assert_eq!(sms.car_name.as_deref(), Some("Dacia Logan"));
+        assert_eq!(sms.frequency, Some(12));
     }
 
 
