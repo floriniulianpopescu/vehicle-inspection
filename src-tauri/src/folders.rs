@@ -68,25 +68,44 @@ fn folder_name(plate: &str) -> String {
     plate.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_uppercase).collect()
 }
 
-/// The car's folder inside `root`: the one named exactly like the plate in capitals, or else one
-/// whose name matches once spaces, dashes and letter case are ignored ("B 999 EXP").
+/// How deep under the root folder cars' folders are looked for (the root's own folders are
+/// level 1), e.g. "root/2025/March/B999EXP" is level 3.
+const MAX_DEPTH: usize = 4;
+
+/// When a folder was created, or last changed where the system does not record creation.
+fn created(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = fs::metadata(path).ok()?;
+    meta.created().or_else(|_| meta.modified()).ok()
+}
+
+/// The car's folder under `root`: a folder named like the plate in capitals, or matching it once
+/// spaces, dashes and letter case are ignored ("B 999 EXP"). Folders inside the root's folders
+/// are searched too (e.g. one folder per year), and when several have the car's name, the one
+/// created last is chosen.
 fn find_car_folder(root: &Path, plate: &str) -> Option<PathBuf> {
     let wanted = folder_name(plate);
     if wanted.is_empty() {
         return None;
     }
-    let exact = root.join(&wanted);
-    if exact.is_dir() {
-        return Some(exact);
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut pending = vec![(root.to_path_buf(), 0)];
+    while let Some((folder, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let matches = path.file_name().is_some_and(|name| folder_name(&name.to_string_lossy()) == wanted);
+            if matches {
+                // A car's folder is not searched inside.
+                found.push(path);
+            } else if depth + 1 < MAX_DEPTH {
+                pending.push((path, depth + 1));
+            }
+        }
     }
-    fs::read_dir(root)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.is_dir()
-                && path.file_name().is_some_and(|name| folder_name(&name.to_string_lossy()) == wanted)
-        })
+    found.into_iter().max_by_key(|path| created(path))
 }
 
 /// Opens the car's folder in the file manager. "folder_root_not_set" when no root folder was
@@ -117,5 +136,22 @@ mod tests {
         assert_eq!(find_car_folder(root.path(), "B1AAA"), None);
         assert_eq!(find_car_folder(root.path(), "B2BBB"), None);
         assert_eq!(find_car_folder(root.path(), "  "), None);
+    }
+
+    #[test]
+    fn of_several_folders_with_the_car_s_name_the_newest_is_chosen() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("2024").join("B999EXP")).unwrap();
+        // Created later, deeper down and with spaces in its name.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::create_dir_all(root.path().join("2025").join("Martie").join("B 999 EXP")).unwrap();
+        // Too deep to be searched.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::create_dir_all(root.path().join("a").join("b").join("c").join("d").join("B999EXP")).unwrap();
+
+        assert_eq!(
+            find_car_folder(root.path(), "B999EXP"),
+            Some(root.path().join("2025").join("Martie").join("B 999 EXP"))
+        );
     }
 }

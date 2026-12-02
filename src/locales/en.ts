@@ -15,7 +15,7 @@ export const en: Messages = {
   settings: {
     carFolders: {
       title: "Car folders",
-      hint: "The folder where each car has a folder named after its plate in capitals (e.g. B999EXP). The \"Open folder\" button in the car's window opens it.",
+      hint: "The folder where each car has a folder named after its plate in capitals (e.g. B999EXP). Folders inside it are searched too (e.g. one per year); when several have the same name, the one created last opens. The \"Open folder\" button in the car's window opens it.",
       current: "Chosen folder",
       none: "not chosen",
       choose: "Choose the folder",
