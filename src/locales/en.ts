@@ -15,7 +15,7 @@ export const en: Messages = {
   settings: {
     carFolders: {
       title: "Car folders",
-      hint: "The folder where each car has a folder named after its plate in capitals (e.g. B999EXP). Folders inside it are searched too (e.g. one per year); when several have the same name, the one created last opens. The \"Open folder\" button in the car's window opens it.",
+      hint: "The base folder, e.g. the one holding \"Poze/2025/Martie/12\". The \"Open folder\" button in the car's window opens the latest day with photos named with the car's plate (e.g. B999EXP.jpg), or a folder named after the plate. Days are found by the year, month and day in the folder names.",
       current: "Chosen folder",
       none: "not chosen",
       choose: "Choose the folder",

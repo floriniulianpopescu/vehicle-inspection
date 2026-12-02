@@ -13,7 +13,7 @@ export const ro = {
   settings: {
     carFolders: {
       title: "Folderele mașinilor",
-      hint: "Folderul în care fiecare mașină are un folder cu numele numărului de înmatriculare, scris cu majuscule (ex. B999EXP). Se caută și în folderele din interior (ex. pe ani); dacă există mai multe cu același nume, se deschide cel creat ultimul. Butonul „Deschide folderul” din fișa mașinii îl deschide.",
+      hint: "Folderul de bază, de ex. cel care conține „Poze/2025/Martie/12”. Butonul „Deschide folderul” din fișa mașinii deschide cea mai recentă zi în care există poze cu numărul mașinii în nume (ex. B999EXP.jpg), sau un folder cu numele numărului. Zilele se caută după anul, luna și ziua din numele folderelor.",
       current: "Folder ales",
       none: "neales",
       choose: "Alege folderul",

@@ -320,7 +320,10 @@ pub fn car_folder_clear(app: AppHandle) -> Result<(), AppError> {
 }
 
 /// Opens the folder named like the car's plate.
+/// Searching many photo folders can take a moment, so it runs off the main thread.
 #[tauri::command]
-pub fn open_car_folder(app: AppHandle, plate: String) -> Result<(), AppError> {
-    crate::folders::open_car_folder(&app, &plate)
+pub async fn open_car_folder(app: AppHandle, plate: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || crate::folders::open_car_folder(&app, &plate))
+        .await
+        .map_err(|e| AppError::from_message(e.to_string()))?
 }

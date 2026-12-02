@@ -68,9 +68,29 @@ fn folder_name(plate: &str) -> String {
     plate.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_uppercase).collect()
 }
 
-/// How deep under the root folder cars' folders are looked for (the root's own folders are
-/// level 1), e.g. "root/2025/March/B999EXP" is level 3.
-const MAX_DEPTH: usize = 4;
+/// How deep under the root folder cars' photos are looked for (the root's own folders are level
+/// 1): "root/Poze/2025/Martie/12/B999EXP" is level 5.
+const MAX_DEPTH: usize = 6;
+
+const MONTHS: [&str; 12] = [
+    "ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie",
+    "octombrie", "noiembrie", "decembrie",
+];
+
+/// What a folder's name says about when it is from: a year ("2025"), a Romanian month
+/// ("Martie", "03 Martie") or a day or month number ("12", "03"). Folders are searched newest
+/// first by this, so the latest photos are found without reading every year.
+fn date_rank(name: &str) -> Option<u32> {
+    let lower = name.trim().to_lowercase();
+    if let Some(month) = MONTHS.iter().position(|month| lower.contains(month)) {
+        return Some(month as u32 + 1);
+    }
+    let digits: String = lower.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() || digits.len() != lower.len() {
+        return None;
+    }
+    digits.parse().ok()
+}
 
 /// When a folder was created, or last changed where the system does not record creation.
 fn created(path: &Path) -> Option<std::time::SystemTime> {
@@ -78,38 +98,55 @@ fn created(path: &Path) -> Option<std::time::SystemTime> {
     meta.created().or_else(|_| meta.modified()).ok()
 }
 
-/// The car's folder under `root`: a folder named like the plate in capitals, or matching it once
-/// spaces, dashes and letter case are ignored ("B 999 EXP"). Folders inside the root's folders
-/// are searched too (e.g. one folder per year), and when several have the car's name, the one
-/// created last is chosen.
+/// Whether a file or folder name stands for the car: its name with spaces, dashes and letter
+/// case ignored contains the plate ("B999EXP 2.jpg", "b-999-exp").
+fn names_car(name: &str, wanted: &str, is_file: bool) -> bool {
+    if is_file {
+        let stem = Path::new(name).file_stem().map_or(name.into(), |stem| stem.to_string_lossy());
+        folder_name(&stem).contains(wanted)
+    } else {
+        folder_name(name) == wanted
+    }
+}
+
+/// The folder to open for the car under `root`, the newest first: the folder holding photos
+/// named with the plate ("root/Poze/2025/Martie/12" with "B999EXP.jpg" in it), or a folder named
+/// like the plate. Folders named by year, month and day are searched newest first; others by
+/// when they were created.
 fn find_car_folder(root: &Path, plate: &str) -> Option<PathBuf> {
     let wanted = folder_name(plate);
     if wanted.is_empty() {
         return None;
     }
-    let mut found: Vec<PathBuf> = Vec::new();
-    let mut pending = vec![(root.to_path_buf(), 0)];
-    while let Some((folder, depth)) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&folder) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let matches = path.file_name().is_some_and(|name| folder_name(&name.to_string_lossy()) == wanted);
-            if matches {
-                // A car's folder is not searched inside.
-                found.push(path);
-            } else if depth + 1 < MAX_DEPTH {
-                pending.push((path, depth + 1));
-            }
-        }
-    }
-    found.into_iter().max_by_key(|path| created(path))
+    search(root, &wanted, 0)
 }
 
-/// Opens the car's folder in the file manager. "folder_root_not_set" when no root folder was
-/// chosen, "folder_missing" when the car has no folder there.
+fn search(folder: &Path, wanted: &str, depth: usize) -> Option<PathBuf> {
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(folder).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if names_car(&name, wanted, false) {
+                return Some(path);
+            }
+            folders.push((date_rank(&name), created(&path), path));
+        } else if names_car(&name, wanted, true) {
+            // A photo of the car: open the folder it is in.
+            return Some(folder.to_path_buf());
+        }
+    }
+    if depth + 1 >= MAX_DEPTH {
+        return None;
+    }
+    // Newest first: by the date in the name, then by when the folder was created.
+    folders.sort_by_key(|(rank, created, _)| std::cmp::Reverse((*rank, *created)));
+    folders.into_iter().find_map(|(_, _, path)| search(&path, wanted, depth + 1))
+}
+
+/// Opens the car's folder (or the folder with its photos) in the file manager.
+/// "folder_root_not_set" when no root folder was chosen, "folder_missing" when nothing for the
+/// car was found there.
 pub fn open_car_folder(app: &AppHandle, plate: &str) -> Result<()> {
     let root = root(app).ok_or_else(|| AppError::code("folder_root_not_set"))?;
     let folder = find_car_folder(Path::new(&root), plate).ok_or_else(|| AppError::code("folder_missing"))?;
@@ -123,31 +160,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_folder_named_like_the_plate_is_found() {
+    fn a_folder_named_like_the_plate_is_found() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("B999EXP")).unwrap();
         fs::create_dir(root.path().join("CJ 12 ABC")).unwrap();
-        fs::write(root.path().join("B1AAA"), "a file, not a folder").unwrap();
 
         assert_eq!(find_car_folder(root.path(), "B999EXP"), Some(root.path().join("B999EXP")));
         assert_eq!(find_car_folder(root.path(), "b 999-exp"), Some(root.path().join("B999EXP")));
         // Named with spaces on disk.
         assert_eq!(find_car_folder(root.path(), "CJ12ABC"), Some(root.path().join("CJ 12 ABC")));
-        assert_eq!(find_car_folder(root.path(), "B1AAA"), None);
         assert_eq!(find_car_folder(root.path(), "B2BBB"), None);
         assert_eq!(find_car_folder(root.path(), "  "), None);
+    }
+
+    fn photo(root: &Path, folders: &[&str], file: &str) {
+        let folder = folders.iter().fold(root.to_path_buf(), |path, part| path.join(part));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(file), "photo").unwrap();
+    }
+
+    #[test]
+    fn the_newest_day_with_photos_of_the_car_is_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        photo(r, &["Poze", "2024", "Decembrie", "30"], "B999EXP.jpg");
+        photo(r, &["Poze", "2025", "Martie", "3"], "B999EXP (2).jpg");
+        photo(r, &["Poze", "2025", "Aprilie", "12"], "b-999-exp 1.JPG");
+        photo(r, &["Poze", "2025", "Aprilie", "12"], "CJ12ABC.jpg");
+        // A later day, but other cars only.
+        photo(r, &["Poze", "2025", "Aprilie", "28"], "B111AAA.jpg");
+        photo(r, &["Poze", "2025", "Ianuarie", "5"], "B999EXP.jpg");
+
+        let day = |parts: &[&str]| parts.iter().fold(r.to_path_buf(), |path, part| path.join(part));
+        assert_eq!(find_car_folder(r, "B999EXP"), Some(day(&["Poze", "2025", "Aprilie", "12"])));
+        assert_eq!(find_car_folder(r, "B111AAA"), Some(day(&["Poze", "2025", "Aprilie", "28"])));
+        assert_eq!(find_car_folder(r, "B222BBB"), None);
+    }
+
+    #[test]
+    fn months_and_days_are_read_from_the_folder_names() {
+        assert_eq!(date_rank("2025"), Some(2025));
+        assert_eq!(date_rank("Martie"), Some(3));
+        assert_eq!(date_rank("03 Martie"), Some(3));
+        assert_eq!(date_rank("decembrie 2025"), Some(12));
+        assert_eq!(date_rank("12"), Some(12));
+        assert_eq!(date_rank("Poze"), None);
+        assert_eq!(date_rank("12a"), None);
     }
 
     #[test]
     fn of_several_folders_with_the_car_s_name_the_newest_is_chosen() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("2024").join("B999EXP")).unwrap();
-        // Created later, deeper down and with spaces in its name.
-        std::thread::sleep(std::time::Duration::from_millis(50));
         fs::create_dir_all(root.path().join("2025").join("Martie").join("B 999 EXP")).unwrap();
-        // Too deep to be searched.
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        fs::create_dir_all(root.path().join("a").join("b").join("c").join("d").join("B999EXP")).unwrap();
 
         assert_eq!(
             find_car_folder(root.path(), "B999EXP"),
