@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatPhone, isRomanianPhone, isRomanianPlate, typingPhone } from "./romanian";
+import { formatPhone, isRomanianPhone, isRomanianPlate, plateProblems, typingPhone } from "./romanian";
 
 describe("plates", () => {
   test("Bucharest takes two or three digits, other counties two", () => {
@@ -11,10 +11,29 @@ describe("plates", () => {
     }
   });
 
-  test("temporary plates are a county and six digits", () => {
-    expect(isRomanianPlate("B 012345")).toBe(true);
-    expect(isRomanianPlate("TM 123456")).toBe(true);
-    expect(isRomanianPlate("TM 12345")).toBe(false);
+  test("each problem is named", () => {
+    expect(plateProblems("B 123 ABC")).toEqual([]);
+    expect(plateProblems("XX 12 ABC")).toEqual([{ kind: "county", county: "XX" }]);
+    expect(plateProblems("CJ 123 ABC")).toEqual([{ kind: "digits", county: "CJ" }]);
+    expect(plateProblems("B 1234 ABC")).toEqual([{ kind: "digits", county: "B" }]);
+    expect(plateProblems("B 12 AB")).toEqual([{ kind: "letters" }]);
+    expect(plateProblems("CJ 12 ABCD")).toEqual([{ kind: "letters" }]);
+    expect(plateProblems("QQ 1 A")).toEqual([
+      { kind: "county", county: "QQ" },
+      { kind: "digits", county: "QQ" },
+      { kind: "letters" },
+    ]);
+    expect(plateProblems("123ABC")).toEqual([{ kind: "format" }]);
+    expect(plateProblems("B 12 A3C")).toEqual([{ kind: "format" }]);
+    expect(plateProblems("")).toEqual([]);
+  });
+
+  test("every county is known", () => {
+    for (const county of ["AB", "AG", "AR", "BC", "BH", "BN", "BR", "BT", "BV", "BZ", "CJ", "CL", "CS",
+      "CT", "CV", "DB", "DJ", "GJ", "GL", "GR", "HD", "HR", "IF", "IL", "IS", "MH", "MM", "MS", "NT",
+      "OT", "PH", "SB", "SJ", "SM", "SV", "TL", "TM", "TR", "VL", "VN", "VS"]) {
+      expect(isRomanianPlate(`${county} 12 ABC`)).toBe(true);
+    }
   });
 });
 

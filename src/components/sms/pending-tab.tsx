@@ -525,7 +525,7 @@ export function PendingTab({
                       {text.channels[item.channel === "sms" ? "whatsapp" : "sms"]}: {text.statuses[item.otherStatus]}
                     </span>
                   )}
-                  {item.cameOn && (item.status === "sent" || item.otherStatus === "sent") && (
+                  {item.cameOn && (
                     <span className="font-medium text-emerald-700 dark:text-emerald-300">
                       {fill(text.cameOn, { date: displayDate(item.cameOn) })}
                     </span>
@@ -533,14 +533,8 @@ export function PendingTab({
                 </span>
               </TableCell>
               <TableCell className="whitespace-nowrap">{formatPhone(item.phone)}</TableCell>
-              {/* Blue: the car came for its ITP after the reminder was sent. */}
-              <TableCell
-                className={`font-medium ${
-                  item.cameOn && (item.status === "sent" || item.otherStatus === "sent")
-                    ? "text-blue-700 dark:text-blue-300"
-                    : ""
-                }`}
-              >
+              {/* Blue: the car has come for its ITP. */}
+              <TableCell className={`font-medium ${item.cameOn ? "text-blue-700 dark:text-blue-300" : ""}`}>
                 {item.plate ?? "-"}
               </TableCell>
               <TableCell>{item.carName || "-"}</TableCell>

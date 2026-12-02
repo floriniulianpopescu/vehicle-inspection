@@ -14,15 +14,36 @@ export function compactPlate(plate: string): string {
   return plate.toUpperCase().replace(/[\s-]/g, "");
 }
 
+/** What is wrong with a plate, for the warnings shown in the car form. */
+export type PlateProblem =
+  | { kind: "format" }
+  | { kind: "county"; county: string }
+  | { kind: "digits"; county: string }
+  | { kind: "letters" };
+
 /**
- * B 12 ABC or B 123 ABC in Bucharest, CJ 12 ABC elsewhere, or a temporary plate (county and
- * six digits, e.g. B 012345).
+ * Checks a plate against the Romanian format: the county (B for Bucharest, or one of the 41
+ * county codes), then 2 digits (2 or 3 in Bucharest), then 3 letters, e.g. B 123 ABC or
+ * CJ 12 ABC. Returns every problem found; none means the plate is fine.
  */
-export function isRomanianPlate(plate: string): boolean {
+export function plateProblems(plate: string): PlateProblem[] {
   const compact = compactPlate(plate);
-  if (/^B\d{2,3}[A-Z]{3}$/.test(compact)) return true;
-  const match = compact.match(/^([A-Z]{1,2})(\d{2}[A-Z]{3}|\d{6})$/);
-  return match !== null && (match[1] === "B" || COUNTIES.includes(match[1]));
+  if (compact === "") return [];
+  // B followed by a digit is Bucharest; otherwise the county has two letters.
+  const match = compact.match(/^(B(?=\d)|[A-Z]{2})(\d*)([A-Z]*)$/);
+  if (!match) return [{ kind: "format" }];
+  const [, county, digits, letters] = match;
+  const problems: PlateProblem[] = [];
+  if (county !== "B" && !COUNTIES.includes(county)) problems.push({ kind: "county", county });
+  const digitsOk = county === "B" ? digits.length === 2 || digits.length === 3 : digits.length === 2;
+  if (!digitsOk) problems.push({ kind: "digits", county });
+  if (letters.length !== 3) problems.push({ kind: "letters" });
+  return problems;
+}
+
+/** B 12 ABC or B 123 ABC in Bucharest, CJ 12 ABC in the other counties. */
+export function isRomanianPlate(plate: string): boolean {
+  return plateProblems(plate).length === 0;
 }
 
 /** The number as the app stores it: "+40 722-123 456" becomes "0722123456". */

@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/select";
 import { api, errorMessage, type Car, type Frequency, type PickerOption } from "@/lib/api";
 import { suggestManufacturers, suggestModels } from "@/lib/car-models";
-import { compactPlate, formatPhone, isRomanianPlate } from "@/lib/romanian";
+import { compactPlate, formatPhone, plateProblems, type PlateProblem } from "@/lib/romanian";
 import { displayDate, fill, parseDate, todayIso } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 
@@ -140,6 +140,15 @@ export function CarDialog({
   const suggestsPlates = Boolean(onOpenExisting) && (!car || pickedFromPlate);
   const matching = useMatchingCars(plate, suggestsPlates).filter((match) => match.carId !== car?.carId);
 
+  function plateMessage(problem: PlateProblem): string {
+    const text = t.data.plateProblems;
+    if (problem.kind === "county") return fill(text.county, { county: problem.county });
+    if (problem.kind === "digits") {
+      return problem.county === "B" ? text.digitsBucharest : fill(text.digits, { county: problem.county });
+    }
+    return problem.kind === "letters" ? text.letters : text.format;
+  }
+
   function changePlate(value: string) {
     // Changing the plate of a picked car means another car: start a new one with this plate.
     if (car && pickedFromPlate && onBackToNew && compactPlate(value) !== compactPlate(car.plate)) {
@@ -225,6 +234,11 @@ export function CarDialog({
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <Field label={t.data.plate}>
+            {/* Above the field, once it is left: what does not fit the Romanian format. */}
+            {!typingPlate &&
+              plateProblems(plate).map((problem) => (
+                <FormWarning key={problem.kind} message={plateMessage(problem)} />
+              ))}
             {!suggestsPlates || !onOpenExisting ? (
               <Input
                 value={plate}
@@ -265,9 +279,6 @@ export function CarDialog({
             {car && pickedFromPlate && (
               <span className="text-xs font-normal text-muted-foreground">{t.data.pickedCarHint}</span>
             )}
-            <FormWarning
-              message={!typingPlate && plate.trim() !== "" && !isRomanianPlate(plate) && t.data.plateWarning}
-            />
           </Field>
           <div className="grid grid-cols-2 gap-4">
             <Field label={t.data.model}>

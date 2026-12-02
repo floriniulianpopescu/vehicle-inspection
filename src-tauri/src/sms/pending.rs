@@ -46,8 +46,8 @@ pub struct PendingMessage {
     pub car_name: Option<String>,
     /// For ITP reminders: months between the car's inspections (6, 12, 24 or 36).
     pub frequency: Option<i64>,
-    /// For ITP reminders sent before the car came in: the day it was inspected. Such cars stay
-    /// listed for a week after the visit.
+    /// For ITP reminders of a car that came in (it was due, or was reminded): the day it was
+    /// inspected. Such cars stay listed for a week after the visit.
     pub came_on: Option<String>,
     /// The custom message this belongs to.
     pub custom_id: Option<i64>,
@@ -204,8 +204,9 @@ fn due_inspections(conn: &Connection, today: &str, days: i64) -> Result<Vec<Pend
                AND {next} <= date(?1, '+' || ?2 || ' days')
                AND {next} >= date(?1, '-{EXPIRED_KEEP_DAYS} days')
              UNION ALL
-             -- Cars that came in this past week after a reminder was sent: listed a while longer,
-             -- with the reminder of the cycle before the visit and the date it was due.
+             -- Cars that came in this past week: listed a while longer, with the reminder of the
+             -- cycle before the visit and the date it was due. Those that were due (or reminded)
+             -- by the visit count, whether or not a reminder went out.
              SELECT c.CarID, c.Plate, COALESCE(p.Previous, '0000-01-01'), c.LastRevision, c.LastRevision,
                     CASE WHEN p.Previous IS NULL THEN {next}
                          ELSE date(p.Previous, '+' || c.RevisionFrequency || ' months', 'floor') END,
@@ -219,10 +220,13 @@ fn due_inspections(conn: &Connection, today: &str, days: i64) -> Result<Vec<Pend
                    FROM cars c2
                    WHERE c2.LastRevision BETWEEN date(?1, '-{came_back} days') AND ?1) p ON p.CarID = c.CarID
              WHERE NOT ({next} <= date(?1, '+' || ?2 || ' days'))
-               AND EXISTS (SELECT 1 FROM messages m INDEXED BY messages_car
-                           WHERE m.CarID = c.CarID AND m.Type = 'inspection' AND m.Status = 'sent'
-                             AND substr(m.SentAt, 1, 10)
-                                 BETWEEN COALESCE(p.Previous, '0000-01-01') AND c.LastRevision)
+               AND ((p.Previous IS NOT NULL
+                     AND date(p.Previous, '+' || c.RevisionFrequency || ' months', 'floor')
+                         <= date(c.LastRevision, '+' || ?2 || ' days'))
+                    OR EXISTS (SELECT 1 FROM messages m INDEXED BY messages_car
+                               WHERE m.CarID = c.CarID AND m.Type = 'inspection' AND m.Status = 'sent'
+                                 AND substr(m.SentAt, 1, 10)
+                                     BETWEEN COALESCE(p.Previous, '0000-01-01') AND c.LastRevision))
          ),
          -- Two plain lookups instead of one join with OR, which made SQLite compare every due
          -- car with every client (seconds with a few thousand cars).
@@ -1390,22 +1394,37 @@ mod tests {
         log_by(&conn, client, Some(reminded), "inspection", "2030-06-10T10:00:00", "sent", CHANNEL_WHATSAPP);
         inspect(&conn, Some(client), reminded, "2030-06-12");
         conn.execute("UPDATE cars SET LastRevision = '2030-06-12' WHERE CarID = ?1", [reminded]).unwrap();
-        // Came in too, but was never reminded: not listed.
+        // Came in too and was due (on 20 June), but never reminded: listed as well.
         let unreminded = add_car(&conn, "B2AAA", Some("2030-06-12"));
         let other = add_client(&conn, "0722000002", Some(unreminded));
+        inspect(&conn, Some(other), unreminded, "2029-06-20");
         inspect(&conn, Some(other), unreminded, "2030-06-12");
+        // Inspected for the first time: it was never due, so not listed.
+        let first = add_car(&conn, "B3AAA", Some("2030-06-13"));
+        let third = add_client(&conn, "0722000003", Some(first));
+        inspect(&conn, Some(third), first, "2030-06-13");
+        // Came early, its ITP was due only in December: not listed.
+        let early = add_car(&conn, "B4AAA", Some("2030-06-14"));
+        let fourth = add_client(&conn, "0722000004", Some(early));
+        inspect(&conn, Some(fourth), early, "2029-12-20");
+        inspect(&conn, Some(fourth), early, "2030-06-14");
 
         let listed = |today: &str| -> Vec<PendingMessage> {
             pending_at(&conn, today, DAYS).unwrap().into_iter().filter(|m| m.kind == KIND_INSPECTION).collect()
         };
         let found = listed(TODAY);
+        let plates: std::collections::BTreeSet<&str> =
+            found.iter().filter_map(|m| m.plate.as_deref()).collect();
+        assert_eq!(plates, ["B1AAA", "B2AAA"].into());
+        assert!(found.iter().all(|m| m.came_on.as_deref() == Some("2030-06-12")));
+        let found: Vec<PendingMessage> = found.into_iter().filter(|m| m.car_id == Some(reminded)).collect();
         assert_eq!(found.len(), 2, "once per channel");
         let whatsapp = found.iter().find(|m| m.channel == CHANNEL_WHATSAPP).unwrap();
         assert_eq!(whatsapp.came_on.as_deref(), Some("2030-06-12"));
         assert_eq!(whatsapp.status, "sent");
         assert_eq!(whatsapp.due_date, "2030-07-15");
         // 12 June + 6 days is the last day it shows.
-        assert_eq!(listed("2030-06-18").len(), 2);
+        assert_eq!(listed("2030-06-18").len(), 4);
         assert!(listed("2030-06-19").is_empty());
 
         let history = history(&conn, 0, &HistoryFilter { channel: CHANNEL_WHATSAPP.into(), ..Default::default() });
